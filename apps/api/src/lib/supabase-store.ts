@@ -2818,6 +2818,85 @@ export class SupabaseStore implements TogetherlyStore {
     };
   }
 
+  private async releaseUploadIntentClaim(
+    intentId: string,
+    userId: string,
+    claimToken: string,
+    nextStatus: "uploading" | "cancelled"
+  ): Promise<void> {
+    await this.admin
+      .from("media_upload_intents")
+      .update({
+        status: nextStatus,
+        claimed_until: null,
+        claim_token: null,
+      })
+      .eq("id", intentId)
+      .eq("user_id", userId)
+      .eq("status", "completing")
+      .eq("claim_token", claimToken)
+      .is("completed_at", null);
+  }
+
+  private async resolveUnclaimableIntent(
+    userId: string,
+    intentId: string
+  ): Promise<{ media: MediaItem }> {
+    const { data: intentRow, error: intentErr } = await this.admin
+      .from("media_upload_intents")
+      .select("id, status, completed_at, upload_lease_until, storage_path")
+      .eq("id", intentId)
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (intentErr) {
+      throw new ApiError(500, "DB_ERROR", intentErr.message);
+    }
+    if (!intentRow) {
+      throw new ApiError(404, "INTENT_NOT_FOUND", "Upload intent not found");
+    }
+
+    const row = intentRow as {
+      id: string;
+      status: string;
+      completed_at: string | null;
+      upload_lease_until: string | null;
+      storage_path: string;
+    };
+
+    if (row.status === "completed" && row.completed_at !== null) {
+      const { data: existingMedia, error: mediaErr } = await this.admin
+        .from("media_items")
+        .select("*")
+        .eq("storage_path", row.storage_path)
+        .maybeSingle();
+      if (mediaErr) {
+        throw new ApiError(500, "DB_ERROR", mediaErr.message);
+      }
+      if (existingMedia) {
+        return {
+          media: this.mapMediaRow(existingMedia as Parameters<SupabaseStore["mapMediaRow"]>[0]),
+        };
+      }
+      throw new ApiError(409, "ALREADY_COMPLETED", "Upload intent was already completed");
+    }
+
+    if (row.status === "cancelled") {
+      throw new ApiError(409, "INTENT_CANCELLED", "Upload intent was cancelled");
+    }
+
+    const leaseMs = row.upload_lease_until ? Date.parse(row.upload_lease_until) : 0;
+    if (!row.upload_lease_until || leaseMs + 300_000 <= Date.now()) {
+      throw new ApiError(410, "INTENT_EXPIRED", "Upload intent lease has expired");
+    }
+
+    throw new ApiError(
+      409,
+      "INTENT_NOT_COMPLETABLE",
+      "Upload completion is already in progress or intent is not uploadable"
+    );
+  }
+
   async completeUploadIntent(
     userId: string,
     intentId: string,
@@ -2837,7 +2916,7 @@ export class SupabaseStore implements TogetherlyStore {
       throw new ApiError(500, "DB_ERROR", claimErr.message);
     }
     if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
-      throw new ApiError(409, "INTENT_NOT_COMPLETABLE", "Upload intent is missing, expired, or already claimed");
+      return this.resolveUnclaimableIntent(userId, intentId);
     }
 
     const claimed = claimedRows[0] as {
@@ -2848,77 +2927,96 @@ export class SupabaseStore implements TogetherlyStore {
       claim_token: string;
     };
 
-    // Verify object existence and actual size via Storage info()
-    const { data: infoData, error: infoErr } = await this.admin.storage
-      .from(MEDIA_LIMITS.BUCKET)
-      .info(claimed.storage_path);
+    try {
+      // Verify object existence and actual size via Storage info()
+      const { data: infoData, error: infoErr } = await this.admin.storage
+        .from(MEDIA_LIMITS.BUCKET)
+        .info(claimed.storage_path);
 
-    if (infoErr || !infoData) {
-      throw new ApiError(400, "OBJECT_NOT_FOUND", "Uploaded object not found in Storage");
-    }
-
-    const actualSize = Number(infoData.size ?? 0);
-    if (!Number.isFinite(actualSize) || actualSize <= 0 || actualSize > Number(claimed.max_size_bytes)) {
-      await this.admin.storage.from(MEDIA_LIMITS.BUCKET).remove([claimed.storage_path]);
-      throw new ApiError(400, "FILE_TOO_LARGE", "Uploaded object size exceeds authorized limit");
-    }
-
-    // Bounded Range read (0..31 bytes) for magic-byte verification
-    const { data: readSign, error: readSignErr } = await this.admin.storage
-      .from(MEDIA_LIMITS.BUCKET)
-      .createSignedUrl(claimed.storage_path, 60);
-    if (readSignErr || !readSign?.signedUrl) {
-      throw new ApiError(502, "STORAGE_ERROR", "Could not inspect uploaded object");
-    }
-
-    const rangeRes = await fetch(readSign.signedUrl, {
-      headers: { Range: "bytes=0-31" },
-    });
-    if (!rangeRes.ok) {
-      throw new ApiError(502, "STORAGE_ERROR", "Failed to read object header bytes");
-    }
-    const buf = new Uint8Array(await rangeRes.arrayBuffer());
-    const headerBytes = buf.slice(0, 32);
-
-    const kind: MediaKind = claimed.expected_mime_type.startsWith("video/")
-      ? "video"
-      : claimed.expected_mime_type === "application/pdf"
-      ? "document"
-      : "image";
-
-    const magicCheck = verifyMagicBytes(headerBytes, claimed.expected_mime_type, kind);
-    if (!magicCheck.ok) {
-      await this.admin.storage.from(MEDIA_LIMITS.BUCKET).remove([claimed.storage_path]);
-      throw new ApiError(400, "INVALID_FILE_SIGNATURE", magicCheck.reason);
-    }
-
-    const safeFileName = sanitizeFileName(
-      `${claimed.storage_path.split("/").pop() ?? "upload"}`
-    );
-
-    const { data: createdMedia, error: completeErr } = await this.admin.rpc(
-      "complete_upload_intent_and_create_media",
-      {
-        p_intent_id: claimed.id,
-        p_user_id: userId,
-        p_claim_token: claimed.claim_token,
-        p_file_name: safeFileName,
-        p_mime_type: magicCheck.detectedMime,
-        p_file_size_bytes: actualSize,
-        p_kind: kind,
-        p_caption: input.caption ?? null,
-        p_memory_date: input.memoryDate ?? new Date().toISOString().slice(0, 10),
-        p_is_memory: input.isMemory ?? false,
+      if (infoErr || !infoData) {
+        throw new ApiError(400, "OBJECT_NOT_FOUND", "Uploaded object not found in Storage");
       }
-    );
 
-    if (completeErr || !createdMedia) {
-      throw new ApiError(409, "INTENT_COMPLETE_FAILED", completeErr?.message ?? "Failed to complete upload intent");
+      const actualSize = Number(infoData.size ?? 0);
+      if (!Number.isFinite(actualSize) || actualSize <= 0 || actualSize > Number(claimed.max_size_bytes)) {
+        await this.admin.storage.from(MEDIA_LIMITS.BUCKET).remove([claimed.storage_path]);
+        throw new ApiError(400, "FILE_TOO_LARGE", "Uploaded object size exceeds authorized limit");
+      }
+
+      // Bounded Range read (0..31 bytes) for magic-byte verification
+      const { data: readSign, error: readSignErr } = await this.admin.storage
+        .from(MEDIA_LIMITS.BUCKET)
+        .createSignedUrl(claimed.storage_path, 60);
+      if (readSignErr || !readSign?.signedUrl) {
+        throw new ApiError(502, "STORAGE_ERROR", "Could not inspect uploaded object");
+      }
+
+      const rangeRes = await fetch(readSign.signedUrl, {
+        headers: { Range: "bytes=0-31" },
+      });
+      if (!rangeRes.ok) {
+        throw new ApiError(502, "STORAGE_ERROR", "Failed to read object header bytes");
+      }
+      const buf = new Uint8Array(await rangeRes.arrayBuffer());
+      const headerBytes = buf.slice(0, 32);
+
+      const kind: MediaKind = claimed.expected_mime_type.startsWith("video/")
+        ? "video"
+        : claimed.expected_mime_type === "application/pdf"
+        ? "document"
+        : "image";
+
+      const magicCheck = verifyMagicBytes(headerBytes, claimed.expected_mime_type, kind);
+      if (!magicCheck.ok) {
+        await this.admin.storage.from(MEDIA_LIMITS.BUCKET).remove([claimed.storage_path]);
+        throw new ApiError(400, "INVALID_FILE_SIGNATURE", magicCheck.reason);
+      }
+
+      const safeFileName = sanitizeFileName(
+        `${claimed.storage_path.split("/").pop() ?? "upload"}`
+      );
+
+      const { data: createdMedia, error: completeErr } = await this.admin.rpc(
+        "complete_upload_intent_and_create_media",
+        {
+          p_intent_id: claimed.id,
+          p_user_id: userId,
+          p_claim_token: claimed.claim_token,
+          p_file_name: safeFileName,
+          p_mime_type: magicCheck.detectedMime,
+          p_file_size_bytes: actualSize,
+          p_kind: kind,
+          p_caption: input.caption ?? null,
+          p_memory_date: input.memoryDate ?? new Date().toISOString().slice(0, 10),
+          p_is_memory: input.isMemory ?? false,
+        }
+      );
+
+      if (completeErr || !createdMedia) {
+        throw new ApiError(
+          409,
+          "INTENT_COMPLETE_FAILED",
+          completeErr?.message ?? "Failed to complete upload intent"
+        );
+      }
+
+      return {
+        media: this.mapMediaRow(createdMedia as Parameters<SupabaseStore["mapMediaRow"]>[0]),
+      };
+    } catch (err) {
+      const isPermanentValidationFailure =
+        err instanceof ApiError &&
+        (err.code === "FILE_TOO_LARGE" || err.code === "INVALID_FILE_SIGNATURE");
+
+      await this.releaseUploadIntentClaim(
+        claimed.id,
+        userId,
+        claimed.claim_token,
+        isPermanentValidationFailure ? "cancelled" : "uploading"
+      ).catch(() => undefined);
+
+      throw err;
     }
-
-    return {
-      media: this.mapMediaRow(createdMedia as Parameters<SupabaseStore["mapMediaRow"]>[0]),
-    };
   }
 
   async cancelUploadIntent(userId: string, intentId: string): Promise<{ cancelled: boolean }> {

@@ -203,12 +203,13 @@ describe("Phase D Stage 1: Media, Upload Intents, Cleanup & Shared Memories", ()
     expect(comp1.status).toBe(201);
     const media = (comp1.body as { media: MediaItem }).media;
 
-    // Duplicate completion -> 409
+    // Duplicate completion -> idempotent 201 returning the same media record
     const compDup = await invoke(api, "POST", `/media/upload-intents/${intent.intentId}/complete`, {
       token: u1.accessToken,
       body: { isMemory: true },
     });
-    expect(compDup.status).toBe(409);
+    expect(compDup.status).toBe(201);
+    expect((compDup.body as { media: MediaItem }).media.id).toBe(media.id);
 
     // Signed URL: partner u2 allowed (200), outsider denied (403)
     const signU2 = await invoke(api, "POST", "/media/signed-urls", {
@@ -353,6 +354,306 @@ describe("Phase D Stage 1: Media, Upload Intents, Cleanup & Shared Memories", ()
     for (const file of walk(webSrcDir)) {
       const content = fs.readFileSync(file, "utf-8");
       expect(content).not.toMatch(/SUPABASE_SERVICE_ROLE_KEY|SUPABASE_SECRET_KEY/);
+    }
+  });
+
+  it("A/B/C: retries completion after missing object, stays idempotent, and prevents duplicate media on concurrent calls", async () => {
+    const { store, api, u1 } = await setupWorkspace();
+
+    // A. Missing object -> 400 -> upload valid bytes -> retry -> 201
+    const intentRes = await invoke(api, "POST", "/media/upload-intents", {
+      token: u1.accessToken,
+      body: {
+        scope: "workspace",
+        fileName: "retry-photo.jpg",
+        mimeType: "image/jpeg",
+        fileSizeBytes: 2048,
+        kind: "image",
+      },
+    });
+    expect(intentRes.status).toBe(201);
+    const intent = intentRes.body as UploadIntentResponse;
+
+    const firstAttempt = await invoke(api, "POST", `/media/upload-intents/${intent.intentId}/complete`, {
+      token: u1.accessToken,
+      body: { isMemory: true },
+    });
+    expect(firstAttempt.status).toBe(400);
+
+    // Upload valid JPEG bytes now and retry
+    store.setStorageObjectForTest(intent.storagePath, JPEG_MAGIC, 2048);
+    const retryAttempt = await invoke(api, "POST", `/media/upload-intents/${intent.intentId}/complete`, {
+      token: u1.accessToken,
+      body: { isMemory: true },
+    });
+    expect(retryAttempt.status).toBe(201);
+    const createdMedia = (retryAttempt.body as { media: MediaItem }).media;
+    expect(createdMedia.storagePath).toBe(intent.storagePath);
+
+    // B. Repeated completion returns idempotent result with same media ID
+    const repeatAttempt = await invoke(api, "POST", `/media/upload-intents/${intent.intentId}/complete`, {
+      token: u1.accessToken,
+      body: { isMemory: true },
+    });
+    expect(repeatAttempt.status).toBe(201);
+    expect((repeatAttempt.body as { media: MediaItem }).media.id).toBe(createdMedia.id);
+
+    // C. Two simultaneous completion requests on a fresh intent -> single media_items row
+    const concRes = await invoke(api, "POST", "/media/upload-intents", {
+      token: u1.accessToken,
+      body: {
+        scope: "workspace",
+        fileName: "concurrent.jpg",
+        mimeType: "image/jpeg",
+        fileSizeBytes: 2048,
+        kind: "image",
+      },
+    });
+    const concIntent = concRes.body as UploadIntentResponse;
+    store.setStorageObjectForTest(concIntent.storagePath, JPEG_MAGIC, 2048);
+
+    const [r1, r2] = await Promise.all([
+      invoke(api, "POST", `/media/upload-intents/${concIntent.intentId}/complete`, {
+        token: u1.accessToken,
+        body: {},
+      }),
+      invoke(api, "POST", `/media/upload-intents/${concIntent.intentId}/complete`, {
+        token: u1.accessToken,
+        body: {},
+      }),
+    ]);
+    expect(r1.status).toBe(201);
+    expect(r2.status).toBe(201);
+    expect((r1.body as { media: MediaItem }).media.id).toBe(
+      (r2.body as { media: MediaItem }).media.id
+    );
+  });
+
+  it("D/E/F: keeps cancelled, expired, and invalid-signature intents non-recoverable", async () => {
+    const { store, api, u1 } = await setupWorkspace();
+
+    // D. Missing object -> cancellation -> later upload -> rejected
+    const cancelIntent = (
+      await invoke(api, "POST", "/media/upload-intents", {
+        token: u1.accessToken,
+        body: {
+          scope: "workspace",
+          fileName: "cancel-after-miss.jpg",
+          mimeType: "image/jpeg",
+          fileSizeBytes: 1024,
+          kind: "image",
+        },
+      })
+    ).body as UploadIntentResponse;
+
+    expect(
+      (
+        await invoke(api, "POST", `/media/upload-intents/${cancelIntent.intentId}/complete`, {
+          token: u1.accessToken,
+          body: {},
+        })
+      ).status
+    ).toBe(400);
+
+    expect(
+      (
+        await invoke(api, "POST", `/media/upload-intents/${cancelIntent.intentId}/cancel`, {
+          token: u1.accessToken,
+          body: {},
+        })
+      ).status
+    ).toBe(200);
+
+    store.setStorageObjectForTest(cancelIntent.storagePath, JPEG_MAGIC, 1024);
+    expect(
+      (
+        await invoke(api, "POST", `/media/upload-intents/${cancelIntent.intentId}/complete`, {
+          token: u1.accessToken,
+          body: {},
+        })
+      ).status
+    ).toBe(409);
+
+    // E. Missing object -> expires -> rejected
+    const expIntent = (
+      await invoke(api, "POST", "/media/upload-intents", {
+        token: u1.accessToken,
+        body: {
+          scope: "workspace",
+          fileName: "expire-after-miss.jpg",
+          mimeType: "image/jpeg",
+          fileSizeBytes: 1024,
+          kind: "image",
+        },
+      })
+    ).body as UploadIntentResponse;
+
+    expect(
+      (
+        await invoke(api, "POST", `/media/upload-intents/${expIntent.intentId}/complete`, {
+          token: u1.accessToken,
+          body: {},
+        })
+      ).status
+    ).toBe(400);
+
+    store.expireUploadIntentForTest(expIntent.intentId, "2020-01-01T00:00:00.000Z");
+    store.setStorageObjectForTest(expIntent.storagePath, JPEG_MAGIC, 1024);
+    expect(
+      (
+        await invoke(api, "POST", `/media/upload-intents/${expIntent.intentId}/complete`, {
+          token: u1.accessToken,
+          body: {},
+        })
+      ).status
+    ).toBe(410);
+
+    // F. Invalid magic bytes -> permanent rejection & Storage cleanup
+    const badIntent = (
+      await invoke(api, "POST", "/media/upload-intents", {
+        token: u1.accessToken,
+        body: {
+          scope: "workspace",
+          fileName: "bad-sig.jpg",
+          mimeType: "image/jpeg",
+          fileSizeBytes: 1024,
+          kind: "image",
+        },
+      })
+    ).body as UploadIntentResponse;
+
+    store.setStorageObjectForTest(badIntent.storagePath, new Uint8Array([0x00, 0x01, 0x02, 0x03]), 1024);
+    expect(
+      (
+        await invoke(api, "POST", `/media/upload-intents/${badIntent.intentId}/complete`, {
+          token: u1.accessToken,
+          body: {},
+        })
+      ).status
+    ).toBe(400);
+    // Retrying with valid bytes after permanent signature failure must remain rejected
+    store.setStorageObjectForTest(badIntent.storagePath, JPEG_MAGIC, 1024);
+    expect(
+      (
+        await invoke(api, "POST", `/media/upload-intents/${badIntent.intentId}/complete`, {
+          token: u1.accessToken,
+          body: {},
+        })
+      ).status
+    ).toBe(409);
+  });
+
+  it("G: SupabaseStore releases claim on transient Storage error so retry succeeds", async () => {
+    const { SupabaseStore } = await import("../lib/supabase-store.js");
+    const updates: Array<Record<string, unknown>> = [];
+    let infoCalls = 0;
+    let status: "uploading" | "completing" | "completed" = "uploading";
+    let claimToken: string | null = null;
+    const storagePath = "ws/w1/transient.jpg";
+
+    const fakeAdmin = {
+      rpc: async (fn: string) => {
+        if (fn === "claim_upload_intent_for_completion") {
+          if (status !== "uploading") return { data: [], error: null };
+          status = "completing";
+          claimToken = "claim-tok-1";
+          return {
+            data: [
+              {
+                id: "intent-g",
+                storage_path: storagePath,
+                expected_mime_type: "image/jpeg",
+                max_size_bytes: 10_000_000,
+                claim_token: claimToken,
+              },
+            ],
+            error: null,
+          };
+        }
+        if (fn === "complete_upload_intent_and_create_media") {
+          status = "completed";
+          return {
+            data: {
+              id: "media-g",
+              workspace_id: "w1",
+              conversation_id: null,
+              task_id: null,
+              uploaded_by: "u1",
+              storage_bucket: "togetherly-media",
+              storage_path: storagePath,
+              file_name: "transient.jpg",
+              mime_type: "image/jpeg",
+              file_size_bytes: 2048,
+              kind: "image",
+              caption: null,
+              memory_date: "2026-12-01",
+              is_memory: false,
+              created_at: "2026-12-01T00:00:00.000Z",
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+      from: (table: string) => {
+        if (table === "media_upload_intents") {
+          return {
+            update: (payload: Record<string, unknown>) => {
+              updates.push(payload);
+              if (payload.status === "uploading") {
+                status = "uploading";
+                claimToken = null;
+              }
+              const chain = {
+                eq: () => chain,
+                is: async () => ({ error: null }),
+              };
+              return chain;
+            },
+          };
+        }
+        return {};
+      },
+      storage: {
+        from: () => ({
+          info: async () => {
+            infoCalls++;
+            if (infoCalls === 1) {
+              return { data: null, error: { message: "Transient 503" } };
+            }
+            return { data: { size: 2048 }, error: null };
+          },
+          createSignedUrl: async () => ({
+            data: { signedUrl: "https://storage.example/read/transient.jpg" },
+            error: null,
+          }),
+          remove: async () => ({ error: null }),
+        }),
+      },
+    };
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JPEG_MAGIC, { status: 200 })) as unknown as typeof fetch;
+
+    try {
+      const store = Object.create(SupabaseStore.prototype) as InstanceType<typeof SupabaseStore>;
+      // Inject fake admin client for deterministic transient Storage error test
+      (store as unknown as { admin: unknown }).admin = fakeAdmin;
+
+      await expect(
+        store.completeUploadIntent("u1", "intent-g", { isMemory: false })
+      ).rejects.toThrow("Uploaded object not found in Storage");
+      expect(updates).toContainEqual({
+        status: "uploading",
+        claimed_until: null,
+        claim_token: null,
+      });
+
+      const retried = await store.completeUploadIntent("u1", "intent-g", { isMemory: false });
+      expect(retried.media.id).toBe("media-g");
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 });

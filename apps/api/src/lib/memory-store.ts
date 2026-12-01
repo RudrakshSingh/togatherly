@@ -2086,20 +2086,29 @@ export class MemoryStore implements TogetherlyStore {
       throw new ApiError(404, "INTENT_NOT_FOUND", "Upload intent not found");
     }
     if (intent.completedAt !== null) {
+      const existing = Array.from(this.mediaItems.values()).find(
+        (m) => m.storagePath === intent.storagePath
+      );
+      if (existing) {
+        return { media: existing };
+      }
       throw new ApiError(409, "ALREADY_COMPLETED", "Upload intent has already been completed");
+    }
+    if (intent.status === "cancelled") {
+      throw new ApiError(409, "INTENT_CANCELLED", "Upload intent was cancelled");
     }
 
     const nowMs = Date.now();
     const compGraceMs = 300 * 1000;
     const leaseMs = intent.uploadLeaseUntil ? Date.parse(intent.uploadLeaseUntil) : 0;
+    if (!intent.uploadLeaseUntil || leaseMs + compGraceMs <= nowMs) {
+      throw new ApiError(410, "INTENT_EXPIRED", "Upload intent lease has expired");
+    }
     if (
       intent.status !== "uploading" &&
       !(intent.status === "completing" && (!intent.claimedUntil || Date.parse(intent.claimedUntil) < nowMs))
     ) {
       throw new ApiError(409, "INTENT_NOT_COMPLETABLE", "Upload intent is not in an uploadable state");
-    }
-    if (!intent.uploadLeaseUntil || leaseMs + compGraceMs <= nowMs) {
-      throw new ApiError(410, "INTENT_EXPIRED", "Upload intent lease has expired");
     }
 
     // Claim completion
@@ -2110,16 +2119,31 @@ export class MemoryStore implements TogetherlyStore {
 
     const obj = this.storageObjects.get(intent.storagePath);
     if (!obj) {
+      if (intent.claimToken === claimToken && intent.completedAt === null) {
+        intent.status = "uploading";
+        intent.claimToken = null;
+        intent.claimedUntil = null;
+      }
       throw new ApiError(400, "OBJECT_NOT_FOUND", "Uploaded object not found in Storage");
     }
     if (obj.size <= 0 || obj.size > intent.maxSizeBytes) {
       this.storageObjects.delete(intent.storagePath);
+      if (intent.claimToken === claimToken && intent.completedAt === null) {
+        intent.status = "cancelled";
+        intent.claimToken = null;
+        intent.claimedUntil = null;
+      }
       throw new ApiError(400, "FILE_TOO_LARGE", "Uploaded object exceeds authorized size limit");
     }
 
     const magicCheck = verifyMagicBytes(obj.bytes.slice(0, 32), intent.expectedMimeType, intent.kind);
     if (!magicCheck.ok) {
       this.storageObjects.delete(intent.storagePath);
+      if (intent.claimToken === claimToken && intent.completedAt === null) {
+        intent.status = "cancelled";
+        intent.claimToken = null;
+        intent.claimedUntil = null;
+      }
       throw new ApiError(400, "INVALID_FILE_SIGNATURE", magicCheck.reason);
     }
 
