@@ -2966,10 +2966,22 @@ export class SupabaseStore implements TogetherlyStore {
         ? "document"
         : "image";
 
-      const magicCheck = verifyMagicBytes(headerBytes, claimed.expected_mime_type, kind);
-      if (!magicCheck.ok) {
-        await this.admin.storage.from(MEDIA_LIMITS.BUCKET).remove([claimed.storage_path]);
-        throw new ApiError(400, "INVALID_FILE_SIGNATURE", magicCheck.reason);
+      const magicCheck = verifyMagicBytes(
+        headerBytes,
+        claimed.expected_mime_type,
+        kind
+      );
+
+      if (magicCheck.ok === false) {
+        await this.admin.storage
+          .from(MEDIA_LIMITS.BUCKET)
+          .remove([claimed.storage_path]);
+
+        throw new ApiError(
+          400,
+          "INVALID_FILE_SIGNATURE",
+          magicCheck.reason
+        );
       }
 
       const safeFileName = sanitizeFileName(
