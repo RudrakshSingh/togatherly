@@ -1,0 +1,265 @@
+// Synchronized Prisma Schema for Togetherly
+// Source of truth for deployment: supabase/migrations/001_initial_schema.sql
+// Note: Vercel serverless routes use @supabase/supabase-js over HTTPS + SQL RPCs
+// to avoid TCP connection-pool exhaustion on Supabase Free Tier.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum WorkspaceRole {
+  owner
+  partner
+  @@map("workspace_role")
+}
+
+enum TaskStatus {
+  pending
+  completed
+  @@map("task_status")
+}
+
+enum TaskPriority {
+  low
+  medium
+  high
+  @@map("task_priority")
+}
+
+enum ActivityAction {
+  workspace_created
+  member_joined
+  task_created
+  task_edited
+  task_completed
+  task_reopened
+  task_deleted
+  event_created
+  event_edited
+  event_deleted
+  reminder_created
+  @@map("activity_action")
+}
+
+enum ActivityEntityType {
+  workspace
+  task
+  event
+  reminder
+  @@map("activity_entity_type")
+}
+
+model Profile {
+  id          String   @id @db.Uuid
+  email       String   @unique
+  displayName String   @map("display_name")
+  avatarUrl   String?  @map("avatar_url")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdWorkspaces Workspace[]       @relation("WorkspaceCreator")
+  memberships       WorkspaceMember[]
+  createdInvites    InviteCode[]      @relation("InviteCreator")
+  redeemedInvites   InviteCode[]      @relation("InviteRedeemer")
+  createdTasks      Task[]            @relation("TaskCreator")
+  completedTasks    Task[]            @relation("TaskCompleter")
+  taskAssignments   TaskAssignee[]
+  taskComments      TaskComment[]
+  calendarEvents    CalendarEvent[]
+  reminders         Reminder[]
+  notifications     Notification[]
+  activityLogs      ActivityLog[]
+
+  @@map("profiles")
+}
+
+model Workspace {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  createdBy String   @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  creator        Profile           @relation("WorkspaceCreator", fields: [createdBy], references: [id], onDelete: Cascade)
+  members        WorkspaceMember[]
+  inviteCodes    InviteCode[]
+  tasks          Task[]
+  comments       TaskComment[]
+  calendarEvents CalendarEvent[]
+  reminders      Reminder[]
+  notifications  Notification[]
+  activityLogs   ActivityLog[]
+
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String        @map("workspace_id") @db.Uuid
+  userId      String        @unique @map("user_id") @db.Uuid
+  role        WorkspaceRole @default(partner)
+  joinedAt    DateTime      @default(now()) @map("joined_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  profile   Profile   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId], map: "uq_workspace_member")
+  @@index([workspaceId], map: "idx_workspace_members_ws")
+  @@map("workspace_members")
+}
+
+model InviteCode {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  createdBy   String    @map("created_by") @db.Uuid
+  codeHash    String    @unique @map("code_hash")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt      DateTime? @map("used_at") @db.Timestamptz(6)
+  usedBy      String?   @map("used_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator   Profile   @relation("InviteCreator", fields: [createdBy], references: [id], onDelete: Cascade)
+  redeemer  Profile?  @relation("InviteRedeemer", fields: [usedBy], references: [id], onDelete: SetNull)
+
+  @@map("invite_codes")
+}
+
+model Task {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String       @map("workspace_id") @db.Uuid
+  createdBy   String       @map("created_by") @db.Uuid
+  title       String
+  description String?
+  notes       String?
+  status      TaskStatus   @default(pending)
+  priority    TaskPriority @default(medium)
+  category    String       @default("Home")
+  dueDate     DateTime?    @map("due_date") @db.Date
+  dueTime     DateTime?    @map("due_time") @db.Time(6)
+  completedAt DateTime?    @map("completed_at") @db.Timestamptz(6)
+  completedBy String?      @map("completed_by") @db.Uuid
+  recurrence  Json?
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator   Profile        @relation("TaskCreator", fields: [createdBy], references: [id], onDelete: Cascade)
+  completer Profile?       @relation("TaskCompleter", fields: [completedBy], references: [id], onDelete: SetNull)
+  assignees TaskAssignee[]
+  comments  TaskComment[]
+  reminders Reminder[]
+
+  @@index([workspaceId, status, dueDate], map: "idx_tasks_ws_status_due")
+  @@index([workspaceId, priority], map: "idx_tasks_ws_priority")
+  @@map("tasks")
+}
+
+model TaskAssignee {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  taskId     String   @map("task_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  assignedAt DateTime @default(now()) @map("assigned_at") @db.Timestamptz(6)
+
+  task Task    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user Profile @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, userId], map: "uq_task_assignee")
+  @@map("task_assignees")
+}
+
+model TaskComment {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  taskId      String   @map("task_id") @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  authorId    String   @map("author_id") @db.Uuid
+  body        String
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  task      Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  author    Profile   @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@map("task_comments")
+}
+
+model CalendarEvent {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  createdBy   String    @map("created_by") @db.Uuid
+  title       String
+  description String?
+  eventDate   DateTime  @map("event_date") @db.Date
+  startTime   DateTime? @map("start_time") @db.Time(6)
+  endTime     DateTime? @map("end_time") @db.Time(6)
+  location    String?
+  allDay      Boolean   @default(false) @map("all_day")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator   Profile   @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, event_date], map: "idx_calendar_events_ws_date")
+  @@map("calendar_events")
+}
+
+model Reminder {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  taskId      String?  @map("task_id") @db.Uuid
+  createdBy   String   @map("created_by") @db.Uuid
+  title       String
+  remindAt    DateTime @map("remind_at") @db.Timestamptz(6)
+  isTriggered Boolean  @default(false) @map("is_triggered")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  task      Task?     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  creator   Profile   @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, remind_at], map: "idx_reminders_ws_remind_at")
+  @@map("reminders")
+}
+
+model Notification {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  title       String
+  body        String
+  link        String?
+  isRead      Boolean  @default(false) @map("is_read")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      Profile   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt(sort: Desc)], map: "idx_notifications_user_unread")
+  @@map("notifications")
+}
+
+model ActivityLog {
+  id          String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String             @map("workspace_id") @db.Uuid
+  actorId     String             @map("actor_id") @db.Uuid
+  action      ActivityAction
+  entityType  ActivityEntityType @map("entity_type")
+  entityId    String?            @map("entity_id") @db.Uuid
+  summary     String
+  metadata    Json               @default("{}")
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  actor     Profile   @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt(sort: Desc)], map: "idx_activity_logs_ws_created")
+  @@map("activity_logs")
+}
