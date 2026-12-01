@@ -292,9 +292,29 @@ export class SupabaseStore implements TogetherlyStore {
       .eq("id", userId)
       .single();
 
-    if (error || !data) {
+    if (error) {
+      console.error("[getProfileById] Supabase query failed:", {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+      });
+
+      if (error.code === "PGRST116") {
+        throw new ApiError(404, "PROFILE_NOT_FOUND", "User profile not found");
+      }
+
+      throw new ApiError(
+        500,
+        "PROFILE_LOOKUP_FAILED",
+        "Unable to load user profile"
+      );
+    }
+
+    if (!data) {
       throw new ApiError(404, "PROFILE_NOT_FOUND", "User profile not found");
     }
+
     return mapProfile(data as ProfileRow);
   }
 
