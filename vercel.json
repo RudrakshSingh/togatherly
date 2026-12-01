@@ -4,6 +4,16 @@
   "installCommand": "npm install",
   "buildCommand": "npm run build --workspace=apps/web",
   "outputDirectory": "apps/web/dist",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": [
+        "packages/config/**",
+        "packages/types/**",
+        "node_modules/@togetherly/config/**",
+        "node_modules/@togetherly/types/**"
+      ]
+    }
+  },
   "rewrites": [
     {
       "source": "/api/v1/(.*)",
