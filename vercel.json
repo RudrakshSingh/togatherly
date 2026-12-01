@@ -6,12 +6,7 @@
   "outputDirectory": "apps/web/dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": [
-        "packages/config/**",
-        "packages/types/**",
-        "node_modules/@togetherly/config/**",
-        "node_modules/@togetherly/types/**"
-      ]
+      "includeFiles": "packages/**"
     }
   },
   "rewrites": [
