@@ -76,6 +76,9 @@ export function DashboardPage() {
       }
       pushToast("success", res.task.status === "completed" ? "Task done!" : "Task reopened");
     },
+    onError: (err) => {
+      pushToast("error", err instanceof Error ? err.message : "Could not update task");
+    },
   });
 
   const today = new Date().toISOString().slice(0, 10);
@@ -118,9 +121,9 @@ export function DashboardPage() {
           className="text-plum shrink-0 active:scale-90 transition-transform"
         >
           {task.status === "completed" ? (
-            <CheckCircle2 className="h-4.5 w-4.5 text-sage-dark" />
+            <CheckCircle2 className="h-5 w-5 text-sage-dark" />
           ) : (
-            <Circle className="h-4.5 w-4.5" />
+            <Circle className="h-5 w-5" />
           )}
         </button>
         <Link
@@ -280,21 +283,33 @@ export function DashboardPage() {
         <StaggerItem>
           <Card className="p-4 space-y-1 h-full">
             <p className="text-xs text-ink-muted">Pending</p>
-            <p className="text-2xl font-semibold text-ink">
-              {summary?.pendingTasks ?? todayTasks.length + upcomingTasks.length + overdueTasks.length}
-            </p>
+            {tasksQuery.isLoading ? (
+              <Skeleton className="h-8 w-12" />
+            ) : (
+              <p className="text-2xl font-semibold text-ink">
+                {summary?.pendingTasks ?? todayTasks.length + upcomingTasks.length + overdueTasks.length}
+              </p>
+            )}
           </Card>
         </StaggerItem>
         <StaggerItem>
           <Card className="p-4 space-y-1 h-full">
             <p className="text-xs text-ink-muted">Overdue</p>
-            <p className="text-2xl font-semibold text-rose-600">{overdueTasks.length}</p>
+            {tasksQuery.isLoading ? (
+              <Skeleton className="h-8 w-12" />
+            ) : (
+              <p className="text-2xl font-semibold text-rose-600">{overdueTasks.length}</p>
+            )}
           </Card>
         </StaggerItem>
         <StaggerItem>
           <Card className="p-4 space-y-1 h-full">
             <p className="text-xs text-ink-muted">Completed</p>
-            <p className="text-2xl font-semibold text-sage-dark">{completedTasks.length}</p>
+            {tasksQuery.isLoading ? (
+              <Skeleton className="h-8 w-12" />
+            ) : (
+              <p className="text-2xl font-semibold text-sage-dark">{completedTasks.length}</p>
+            )}
           </Card>
         </StaggerItem>
         <StaggerItem>

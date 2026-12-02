@@ -4,6 +4,7 @@ import {
   errorToResponse,
   extractBearerToken,
   getHeader,
+  isValidUuid,
   type ApiRequest,
   type ApiResponse,
 } from "./lib/http.js";
@@ -90,7 +91,7 @@ export function createApiHandler(store: TogetherlyStore, options: RouterOptions 
       }
 
       if (requestedWorkspaceId) {
-        if (!/^[0-9a-fA-F-]{36}$/.test(requestedWorkspaceId)) {
+        if (!isValidUuid(requestedWorkspaceId)) {
           throw new ApiError(400, "INVALID_WORKSPACE_ID", "Invalid space identifier");
         }
         const membership = await store.getWorkspaceMembership(userId, requestedWorkspaceId);

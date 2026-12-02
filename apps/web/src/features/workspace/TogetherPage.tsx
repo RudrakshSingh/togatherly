@@ -55,6 +55,7 @@ export function TogetherPage() {
   const [deleteSpaceOpen, setDeleteSpaceOpen] = useState(false);
   const [spaceNameInput, setSpaceNameInput] = useState(workspace?.name ?? "");
   const [spaceDescInput, setSpaceDescInput] = useState(workspace?.description ?? "");
+  const [memberActionUserId, setMemberActionUserId] = useState<string | null>(null);
 
   const isOwner = members.some((m) => m.userId === user?.id && m.role === "owner");
 
@@ -114,6 +115,7 @@ export function TogetherPage() {
 
   const handleLogout = async () => {
     await api.logout().catch(() => undefined);
+    queryClient.clear();
     clearSession();
     navigate("/login", { replace: true });
   };
@@ -162,9 +164,9 @@ export function TogetherPage() {
           {members.map((m) => (
             <div
               key={m.userId}
-              className="rounded-xl bg-cream/80 border border-plum/10 p-3 flex items-center justify-between gap-2"
+              className="rounded-xl bg-cream/80 border border-plum/10 p-3 flex flex-wrap items-center justify-between gap-2"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
                 <Avatar name={m.profile.displayName} url={m.profile.avatarUrl} size="md" />
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-ink truncate">
@@ -181,7 +183,10 @@ export function TogetherPage() {
                     type="button"
                     variant="ghost"
                     size="sm"
+                    disabled={memberActionUserId !== null}
+                    loading={memberActionUserId === `transfer:${m.userId}`}
                     onClick={async () => {
+                      setMemberActionUserId(`transfer:${m.userId}`);
                       try {
                         const res = await api.transferSpaceOwnership(m.userId);
                         if (workspace) setWorkspaceState(workspace, res.members);
@@ -192,6 +197,8 @@ export function TogetherPage() {
                           "error",
                           err instanceof ApiClientError ? err.message : "Transfer failed"
                         );
+                      } finally {
+                        setMemberActionUserId(null);
                       }
                     }}
                   >
@@ -202,7 +209,10 @@ export function TogetherPage() {
                       type="button"
                       variant="ghost"
                       size="sm"
+                      disabled={memberActionUserId !== null}
+                      loading={memberActionUserId === `remove:${m.userId}`}
                       onClick={async () => {
+                        setMemberActionUserId(`remove:${m.userId}`);
                         try {
                           await api.removeSpaceMember(m.userId);
                           await refreshSpaces();
@@ -212,6 +222,8 @@ export function TogetherPage() {
                             "error",
                             err instanceof ApiClientError ? err.message : "Could not remove member"
                           );
+                        } finally {
+                          setMemberActionUserId(null);
                         }
                       }}
                     >

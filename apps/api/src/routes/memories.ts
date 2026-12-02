@@ -1,8 +1,6 @@
 import { createMemorySchema, updateMemorySchema } from "@togetherly/types";
-import { parseBody, parsePagination } from "../lib/http.js";
+import { UUID_PATTERN, parseBody, parsePagination } from "../lib/http.js";
 import type { RouteContext } from "./auth.js";
-
-const UUID_PATTERN = "[0-9a-fA-F-]{36}";
 
 export async function handleMemoryRoutes(
   path: string,

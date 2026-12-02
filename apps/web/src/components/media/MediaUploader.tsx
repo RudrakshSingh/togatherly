@@ -51,6 +51,8 @@ export function MediaUploader({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortMapRef = useRef<Map<string, () => void>>(new Map());
   const inFlightCompletionsRef = useRef<Set<string>>(new Set());
+  const uploadedMediaRef = useRef<MediaItem[]>(uploadedMedia);
+  uploadedMediaRef.current = uploadedMedia;
 
   const [entries, setEntries] = useState<UploadEntry[]>([]);
 
@@ -125,7 +127,9 @@ export function MediaUploader({
           error: null,
           media,
         });
-        onUploadedChange([...uploadedMedia, media]);
+        const nextMedia = [...uploadedMediaRef.current, media];
+        uploadedMediaRef.current = nextMedia;
+        onUploadedChange(nextMedia);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
           updateEntry(entry.clientId, { status: "cancelled", error: "Cancelled" });
@@ -135,7 +139,7 @@ export function MediaUploader({
         updateEntry(entry.clientId, { status: "failed", error: msg });
       }
     },
-    [scope, conversationId, isMemory, onUploadedChange, updateEntry, uploadedMedia]
+    [scope, conversationId, isMemory, onUploadedChange, updateEntry]
   );
 
   const handleFilesSelected = (files: FileList | null) => {

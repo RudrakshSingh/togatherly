@@ -50,7 +50,7 @@ export function MediaViewer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-ink/80 backdrop-blur-xs flex flex-col"
+      className="fixed inset-0 z-50 bg-ink/80 backdrop-blur-sm flex flex-col safe-pt safe-pb"
       role="dialog"
       aria-modal="true"
       aria-label={`Viewing ${target.fileName}`}
@@ -63,7 +63,7 @@ export function MediaViewer({
               href={target.signedUrl!}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium text-white"
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-2 text-xs font-medium text-white"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               Open
@@ -73,7 +73,7 @@ export function MediaViewer({
             type="button"
             onClick={onClose}
             aria-label="Close media viewer"
-            className="h-9 w-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
+            className="h-11 w-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
           >
             <X className="h-4 w-4" />
           </button>

@@ -379,6 +379,7 @@ export function MessageView({
   onOpenGroupManage,
 }: MessageViewProps) {
   const currentUser = useAuthStore((s) => s.user);
+  const workspaceId = useAuthStore((s) => s.activeSpaceId ?? s.workspace?.id);
   const pushToast = useToastStore((s) => s.push);
   const queryClient = useQueryClient();
   const isThreadConnected = useChatRealtimeStatus((s) => s.isThreadConnected);
@@ -488,8 +489,9 @@ export function MessageView({
     api
       .markConversationRead(conversationId, { lastReadMessageId: latestConfirmedId })
       .then(() => {
+        if (!workspaceId) return;
         queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
-          ["conversations"],
+          ["conversations", workspaceId],
           (prev) =>
             prev
               ? {
@@ -506,7 +508,7 @@ export function MessageView({
           lastMarkedMsgRef.current = null;
         }
       });
-  }, [conversationId, latestConfirmedId, latestIsFromOther, hasUnread, isOffline, queryClient]);
+  }, [conversationId, latestConfirmedId, latestIsFromOther, hasUnread, isOffline, workspaceId, queryClient]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -586,19 +588,21 @@ export function MessageView({
         };
       });
 
-      queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
-        ["conversations"],
-        (prev) =>
-          prev
-            ? {
-                conversations: prev.conversations.map((c) =>
-                  c.id === conversationId
-                    ? { ...c, lastMessage: optimisticMsg, lastMessageAt: payload.createdAt, unreadCount: 0 }
-                    : c
-                ),
-              }
-            : prev
-      );
+      if (workspaceId) {
+        queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
+          ["conversations", workspaceId],
+          (prev) =>
+            prev
+              ? {
+                  conversations: prev.conversations.map((c) =>
+                    c.id === conversationId
+                      ? { ...c, lastMessage: optimisticMsg, lastMessageAt: payload.createdAt, unreadCount: 0 }
+                      : c
+                  ),
+                }
+              : prev
+        );
+      }
     },
     onSuccess: ({ message }, payload) => {
       queryClient.setQueryData<MessagePageResponse>(["messages", conversationId], (prev) => {
@@ -608,19 +612,21 @@ export function MessageView({
           messages: reconcileSentMessage(prev.messages, message, payload.optimisticId),
         };
       });
-      queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
-        ["conversations"],
-        (prev) =>
-          prev
-            ? {
-                conversations: prev.conversations.map((c) =>
-                  c.id === conversationId
-                    ? { ...c, lastMessage: message, lastMessageAt: message.createdAt }
-                    : c
-                ),
-              }
-            : prev
-      );
+      if (workspaceId) {
+        queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
+          ["conversations", workspaceId],
+          (prev) =>
+            prev
+              ? {
+                  conversations: prev.conversations.map((c) =>
+                    c.id === conversationId
+                      ? { ...c, lastMessage: message, lastMessageAt: message.createdAt }
+                      : c
+                  ),
+                }
+              : prev
+        );
+      }
     },
     onError: (err, payload) => {
       const errMsg = err instanceof ApiClientError ? err.message : "Failed to send";
@@ -664,19 +670,21 @@ export function MessageView({
             }
           : prev
       );
-      queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
-        ["conversations"],
-        (prev) =>
-          prev
-            ? {
-                conversations: prev.conversations.map((c) =>
-                  c.id === conversationId && c.lastMessage?.id === message.id
-                    ? { ...c, lastMessage: message }
-                    : c
-                ),
-              }
-            : prev
-      );
+      if (workspaceId) {
+        queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
+          ["conversations", workspaceId],
+          (prev) =>
+            prev
+              ? {
+                  conversations: prev.conversations.map((c) =>
+                    c.id === conversationId && c.lastMessage?.id === message.id
+                      ? { ...c, lastMessage: message }
+                      : c
+                  ),
+                }
+              : prev
+        );
+      }
       setPendingDeleteMsgId(null);
       pushToast("success", "Message deleted.");
     },

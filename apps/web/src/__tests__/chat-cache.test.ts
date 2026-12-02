@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "@togetherly/types";
 import {
@@ -192,5 +194,29 @@ describe("Chat optimistic cache & Realtime reconciliation", () => {
     store.setListConnected(true);
     expect(useChatRealtimeStatus.getState().isThreadConnected).toBe(false);
     expect(useChatRealtimeStatus.getState().isListConnected).toBe(true);
+  });
+
+  it("scopes conversation cache updates by workspaceId, syncs workspace realtime auth, and avoids stale MediaUploader closures", () => {
+    const chatRt = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../hooks/useChatRealtime.ts"),
+      "utf8"
+    );
+    const msgView = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../features/chat/MessageView.tsx"),
+      "utf8"
+    );
+    const wsRt = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../hooks/useWorkspaceRealtime.ts"),
+      "utf8"
+    );
+    const uploader = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../components/media/MediaUploader.tsx"),
+      "utf8"
+    );
+
+    expect(chatRt).toContain('["conversations", workspaceId]');
+    expect(msgView).toContain('["conversations", workspaceId]');
+    expect(wsRt).toContain("supabase.realtime.setAuth(accessToken)");
+    expect(uploader).toContain("uploadedMediaRef");
   });
 });

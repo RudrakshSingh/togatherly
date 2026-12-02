@@ -5,12 +5,16 @@ import { api } from "../services/api";
 import { useAuthStore } from "../stores/auth-store";
 
 export function useWorkspaceRealtime() {
-  const workspaceId = useAuthStore((s) => s.workspace?.id);
+  const workspaceId = useAuthStore((s) => s.activeSpaceId ?? s.workspace?.id);
+  const accessToken = useAuthStore((s) => s.accessToken);
   const setWorkspaceState = useAuthStore((s) => s.setWorkspaceState);
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase || !workspaceId) return;
+    if (!isSupabaseConfigured || !supabase || !workspaceId || !accessToken) return;
+
+    supabase.realtime.setAuth(accessToken);
+    let wasDisconnected = false;
 
     const channel = supabase
       .channel(`ws-${workspaceId}`)
@@ -53,6 +57,30 @@ export function useWorkspaceRealtime() {
       .on(
         "postgres_changes",
         {
+          event: "*",
+          schema: "public",
+          table: "memories",
+          filter: `workspace_id=eq.${workspaceId}`,
+        },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ["memories", workspaceId] });
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "reminders",
+          filter: `workspace_id=eq.${workspaceId}`,
+        },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ["reminders", workspaceId] });
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
           event: "INSERT",
           schema: "public",
           table: "activity_logs",
@@ -74,10 +102,24 @@ export function useWorkspaceRealtime() {
           queryClient.invalidateQueries({ queryKey: ["notifications", workspaceId] });
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          if (wasDisconnected) {
+            wasDisconnected = false;
+            queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId] });
+            queryClient.invalidateQueries({ queryKey: ["calendar", workspaceId] });
+            queryClient.invalidateQueries({ queryKey: ["memories", workspaceId] });
+            queryClient.invalidateQueries({ queryKey: ["reminders", workspaceId] });
+            queryClient.invalidateQueries({ queryKey: ["activity", workspaceId] });
+            queryClient.invalidateQueries({ queryKey: ["notifications", workspaceId] });
+          }
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          wasDisconnected = true;
+        }
+      });
 
     return () => {
       supabase?.removeChannel(channel);
     };
-  }, [workspaceId, setWorkspaceState, queryClient]);
+  }, [workspaceId, accessToken, setWorkspaceState, queryClient]);
 }

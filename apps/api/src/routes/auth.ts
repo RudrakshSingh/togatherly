@@ -41,8 +41,12 @@ export async function handleAuthRoutes(
     try {
       const { workspaceId } = await ctx.requireWorkspace();
       workspaceData = await ctx.store.getWorkspaceById(user.id, workspaceId);
-    } catch {
-      workspaceData = await ctx.store.getCurrentWorkspace(user.id);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "NO_WORKSPACE") {
+        workspaceData = await ctx.store.getCurrentWorkspace(user.id);
+      } else {
+        throw err;
+      }
     }
     return {
       status: 200,

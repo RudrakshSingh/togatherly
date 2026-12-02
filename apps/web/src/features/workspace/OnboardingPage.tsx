@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Users, KeyRound, PlusCircle, LogOut } from "lucide-react";
@@ -17,6 +18,7 @@ import { PageTransition } from "../../components/ui/MotionPrimitives";
 
 export function OnboardingPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { user, setWorkspaceState, clearSession } = useAuthStore();
   const pushToast = useToastStore((s) => s.push);
   const [mode, setMode] = useState<"choose" | "create" | "join">("choose");
@@ -57,6 +59,7 @@ export function OnboardingPage() {
 
   const handleLogout = async () => {
     await api.logout().catch(() => undefined);
+    queryClient.clear();
     clearSession();
     navigate("/login", { replace: true });
   };

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseBody, parsePagination } from "../lib/http.js";
+import { UUID_PATTERN, parseBody, parsePagination } from "../lib/http.js";
 import type { RouteContext } from "./auth.js";
 
 const readSchema = z.object({
@@ -24,7 +24,7 @@ export async function handleNotificationRoutes(
     return { status: 200, body: result };
   }
 
-  const readMatch = /^\/notifications\/([0-9a-fA-F-]{36})\/read$/.exec(path);
+  const readMatch = new RegExp(`^/notifications/(${UUID_PATTERN})/read$`).exec(path);
   if (readMatch && method === "PATCH") {
     const notificationId = readMatch[1]!;
     const { userId, workspaceId } = await ctx.requireWorkspace();

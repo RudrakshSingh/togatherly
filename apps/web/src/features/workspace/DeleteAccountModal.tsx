@@ -68,7 +68,7 @@ export function DeleteAccountModal({ open, onClose, onDeleted }: DeleteAccountMo
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 p-4 backdrop-blur-xs sm:items-center"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 p-4 safe-pb backdrop-blur-sm sm:items-center"
       role="dialog"
       aria-modal="true"
       aria-labelledby="delete-account-title"
@@ -77,7 +77,7 @@ export function DeleteAccountModal({ open, onClose, onDeleted }: DeleteAccountMo
       }}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-5 shadow-xl space-y-4"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-rose-200 bg-white p-5 shadow-xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">

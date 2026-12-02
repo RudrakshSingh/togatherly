@@ -1,5 +1,5 @@
 import { createReminderSchema, updateReminderSchema } from "@togetherly/types";
-import { parseBody } from "../lib/http.js";
+import { ApiError, UUID_PATTERN, parseBody } from "../lib/http.js";
 import type { RouteContext } from "./auth.js";
 
 export async function handleReminderRoutes(
@@ -20,13 +20,16 @@ export async function handleReminderRoutes(
     return { status: 201, body: { reminder } };
   }
 
-  const remMatch = /^\/reminders\/([0-9a-fA-F-]{36})$/.exec(path);
+  const remMatch = new RegExp(`^/reminders/(${UUID_PATTERN})$`).exec(path);
   if (remMatch) {
     const reminderId = remMatch[1]!;
     const { userId, workspaceId } = await ctx.requireWorkspace();
 
     if (method === "PATCH") {
       const input = parseBody(updateReminderSchema, ctx.req.body);
+      if (Object.keys(input).length === 0) {
+        throw new ApiError(400, "VALIDATION_ERROR", "Provide at least one reminder field to update");
+      }
       const reminder = await ctx.store.updateReminder(workspaceId, userId, reminderId, input);
       return { status: 200, body: { reminder } };
     }

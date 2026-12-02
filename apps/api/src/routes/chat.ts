@@ -7,14 +7,12 @@ import {
   updateConversationMemberRoleSchema,
   updateConversationSchema,
 } from "@togetherly/types";
-import { ApiError, parseBody } from "../lib/http.js";
+import { ApiError, UUID_PATTERN, parseBody } from "../lib/http.js";
 import type { RouteContext } from "./auth.js";
 
 function firstQuery(val: string | string[] | undefined): string | undefined {
   return Array.isArray(val) ? val[0] : val;
 }
-
-const UUID_PATTERN = "[0-9a-fA-F-]{36}";
 
 export async function handleChatRoutes(
   path: string,

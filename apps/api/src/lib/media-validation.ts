@@ -129,7 +129,16 @@ export function detectMimeFromMagicBytes(bytes: Uint8Array): string | null {
   // ISO BMFF (MP4 / QuickTime / HEIC / HEIF): ....ftyp<brand>
   if (bytes.length >= 12 && asciiAt(bytes, 4, 4) === "ftyp") {
     const brand = asciiAt(bytes, 8, 4);
-    if (brand === "heic" || brand === "heix" || brand === "hevc" || brand === "hevx") {
+    if (
+      brand === "heic" ||
+      brand === "heix" ||
+      brand === "hevc" ||
+      brand === "hevx" ||
+      brand === "heim" ||
+      brand === "heis" ||
+      brand === "hevm" ||
+      brand === "hevs"
+    ) {
       return "image/heic";
     }
     if (brand === "mif1" || brand === "msf1") {

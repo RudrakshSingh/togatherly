@@ -16,6 +16,8 @@ export default defineConfig({
         manualChunks: {
           "vendor-react": ["react", "react-dom", "react-router-dom"],
           "vendor-query": ["@tanstack/react-query", "zustand"],
+          "vendor-supabase": ["@supabase/supabase-js"],
+          "vendor-icons": ["lucide-react"],
           "vendor-recharts": ["recharts"],
           "vendor-motion": ["framer-motion"],
           "vendor-forms": ["react-hook-form", "@hookform/resolvers", "zod"],

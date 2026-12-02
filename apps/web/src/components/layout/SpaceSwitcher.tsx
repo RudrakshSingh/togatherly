@@ -209,24 +209,28 @@ export function SpaceSwitcher({ compact = false }: SpaceSwitcherProps) {
 
       {modalMode && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/45 p-4 backdrop-blur-xs sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="space-switcher-modal-title"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/45 p-4 safe-pb backdrop-blur-sm sm:items-center"
           onClick={() => {
             if (!submitting) setModalMode(null);
           }}
         >
           <div
-            className="w-full max-w-sm rounded-2xl border border-ink/10 bg-white p-5 shadow-xl space-y-4"
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl border border-ink/10 bg-white p-5 shadow-xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h2 className="font-serif text-lg font-semibold text-ink">
+              <h2 id="space-switcher-modal-title" className="font-serif text-lg font-semibold text-ink">
                 {modalMode === "create" ? "Create a new space" : "Join a space"}
               </h2>
               <button
                 type="button"
                 disabled={submitting}
+                aria-label="Close space modal"
                 onClick={() => setModalMode(null)}
-                className="rounded-lg p-1 text-ink-muted hover:bg-ivory hover:text-ink"
+                className="rounded-lg p-2 text-ink-muted hover:bg-ivory hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>

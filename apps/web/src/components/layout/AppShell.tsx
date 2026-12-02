@@ -200,15 +200,15 @@ export function AppShell() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 md:pl-64 xl:pr-80 pb-24 md:pb-10">
         <header className="md:hidden sticky top-0 z-20 bg-ivory/90 backdrop-blur-md border-b border-ink/[0.08] safe-pt px-4 py-2.5 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex items-center gap-2">
+          <div className="min-w-0 flex-1 flex items-center gap-2">
             <span className="text-base font-semibold tracking-tight text-ink shrink-0">{APP_NAME}</span>
-            <div className="w-36 sm:w-44">
+            <div className="min-w-0 flex-1 max-w-[11rem]">
               <SpaceSwitcher compact />
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="flex -space-x-2">
-              {members.map((m) => (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="hidden xs:flex sm:flex -space-x-2">
+              {members.slice(0, 3).map((m) => (
                 <Avatar key={m.userId} name={m.profile.displayName} url={m.profile.avatarUrl} size="sm" />
               ))}
             </div>
@@ -218,7 +218,7 @@ export function AppShell() {
               title="Settings"
               className={({ isActive }) =>
                 cn(
-                  "flex h-8 w-8 items-center justify-center rounded-full border border-ink/10 transition-colors",
+                  "flex h-10 w-10 items-center justify-center rounded-full border border-ink/10 transition-colors",
                   isActive ? "bg-plum text-white" : "bg-white text-ink-muted hover:text-ink"
                 )
               }
@@ -290,7 +290,7 @@ export function AppShell() {
         whileTap={{ scale: 0.94 }}
         onClick={() => navigate("/tasks?new=1")}
         aria-label="Create task"
-        className="md:hidden fixed right-4 bottom-20 z-30 h-13 w-13 p-3.5 rounded-full bg-rose-muted text-white shadow-card flex items-center justify-center"
+        className="md:hidden fixed right-4 bottom-20 z-30 h-14 w-14 rounded-full bg-rose-muted text-white shadow-card flex items-center justify-center"
       >
         <Plus className="h-6 w-6" />
       </motion.button>

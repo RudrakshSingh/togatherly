@@ -49,7 +49,13 @@ export function TasksPage() {
   const pushToast = useToastStore((s) => s.push);
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "">("");
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
   const [dueFilter, setDueFilter] = useState<"all" | "today" | "upcoming" | "overdue">("all");
   const [priorityFilter, setPriorityFilter] = useState<TaskPriority | "">("");
   const [assigneeFilter, setAssigneeFilter] = useState("");
@@ -74,11 +80,11 @@ export function TasksPage() {
     queryKey: [
       "tasks",
       workspace?.id,
-      { search, statusFilter, dueFilter, priorityFilter, assigneeFilter, sortBy },
+      { search: debouncedSearch, statusFilter, dueFilter, priorityFilter, assigneeFilter, sortBy },
     ],
     queryFn: () =>
       api.listTasks({
-        search: search || undefined,
+        search: debouncedSearch || undefined,
         status: statusFilter || undefined,
         dueFilter,
         priority: priorityFilter || undefined,
@@ -153,6 +159,7 @@ export function TasksPage() {
             <Search className="h-4 w-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="search"
+              aria-label="Search tasks"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search tasks, descriptions, or notes..."

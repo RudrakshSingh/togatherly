@@ -6,7 +6,7 @@ import {
   TaskStatusSchema,
   updateTaskSchema,
 } from "@togetherly/types";
-import { ApiError, parseBody, parsePagination } from "../lib/http.js";
+import { ApiError, UUID_PATTERN, parseBody, parsePagination } from "../lib/http.js";
 import type { RouteContext } from "./auth.js";
 
 function firstQuery(val: string | string[] | undefined): string | undefined {
@@ -57,10 +57,15 @@ export async function handleTaskRoutes(
     const rawOrder = firstQuery(ctx.req.query.sortOrder);
     const sortOrder = rawOrder === "desc" ? "desc" : "asc";
 
+    const assigneeId = firstQuery(ctx.req.query.assigneeId);
+    if (assigneeId && !new RegExp(`^${UUID_PATTERN}$`).test(assigneeId)) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Invalid assigneeId");
+    }
+
     const result = await ctx.store.listTasks(workspaceId, {
       status,
       priority,
-      assigneeId: firstQuery(ctx.req.query.assigneeId),
+      assigneeId,
       category: firstQuery(ctx.req.query.category),
       dueFilter,
       search: firstQuery(ctx.req.query.search),
@@ -79,7 +84,7 @@ export async function handleTaskRoutes(
     return { status: 201, body: { task } };
   }
 
-  const singleMatch = /^\/tasks\/([0-9a-fA-F-]{36})$/.exec(path);
+  const singleMatch = new RegExp(`^/tasks/(${UUID_PATTERN})$`).exec(path);
   if (singleMatch) {
     const taskId = singleMatch[1]!;
     const { userId, workspaceId } = await ctx.requireWorkspace();
@@ -92,6 +97,9 @@ export async function handleTaskRoutes(
 
     if (method === "PATCH") {
       const input = parseBody(updateTaskSchema, ctx.req.body);
+      if (Object.keys(input).length === 0) {
+        throw new ApiError(400, "VALIDATION_ERROR", "Provide at least one task field to update");
+      }
       const task = await ctx.store.updateTask(workspaceId, userId, taskId, input);
       return { status: 200, body: { task } };
     }
@@ -102,7 +110,7 @@ export async function handleTaskRoutes(
     }
   }
 
-  const completeMatch = /^\/tasks\/([0-9a-fA-F-]{36})\/complete$/.exec(path);
+  const completeMatch = new RegExp(`^/tasks/(${UUID_PATTERN})/complete$`).exec(path);
   if (completeMatch && method === "POST") {
     const taskId = completeMatch[1]!;
     const { userId, workspaceId } = await ctx.requireWorkspace();
@@ -111,7 +119,7 @@ export async function handleTaskRoutes(
     return { status: 200, body: { task } };
   }
 
-  const commentMatch = /^\/tasks\/([0-9a-fA-F-]{36})\/comments$/.exec(path);
+  const commentMatch = new RegExp(`^/tasks/(${UUID_PATTERN})/comments$`).exec(path);
   if (commentMatch && method === "POST") {
     const taskId = commentMatch[1]!;
     const { userId, workspaceId } = await ctx.requireWorkspace();

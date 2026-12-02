@@ -378,7 +378,15 @@ export class MemoryStore implements TogetherlyStore {
           this.members.splice(selfMemIdx, 1);
         }
 
-        const partner = this.members.find((m) => m.workspaceId === wsId && m.userId !== userId);
+        const partner = this.members
+          .filter((m) => m.workspaceId === wsId && m.userId !== userId)
+          .sort((a, b) => {
+            const roleDiff = (b.role === "owner" ? 1 : 0) - (a.role === "owner" ? 1 : 0);
+            if (roleDiff !== 0) return roleDiff;
+            const joinedDiff = a.joinedAt.localeCompare(b.joinedAt);
+            if (joinedDiff !== 0) return joinedDiff;
+            return a.userId.localeCompare(b.userId);
+          })[0];
         const ws = this.workspaces.get(wsId);
         if (partner && ws) {
           if (selfRole === "owner") {
@@ -723,6 +731,14 @@ export class MemoryStore implements TogetherlyStore {
       if (mi.workspaceId === workspaceId) {
         this.enqueueCleanupPath(mi.storagePath);
         this.mediaItems.delete(mid);
+      }
+    }
+    for (const [iid, intent] of Array.from(this.uploadIntents.entries())) {
+      if (intent.workspaceId === workspaceId) {
+        if (intent.completedAt === null) {
+          this.enqueueCleanupPath(intent.storagePath);
+        }
+        this.uploadIntents.delete(iid);
       }
     }
     void this.drainStorageCleanup(MEDIA_LIMITS.CLEANUP_BATCH_LIMIT).catch(() => undefined);
@@ -1798,7 +1814,7 @@ export class MemoryStore implements TogetherlyStore {
     if (!conv) {
       throw new ApiError(404, "CONVERSATION_NOT_FOUND", "Conversation not found");
     }
-    if (workspaceId && conv.workspaceId && conv.workspaceId !== workspaceId) {
+    if (workspaceId && conv.workspaceId !== workspaceId) {
       throw new ApiError(404, "CONVERSATION_NOT_FOUND", "Conversation not found in active space");
     }
     const member = this.conversationMembers.find(
@@ -2510,7 +2526,7 @@ export class MemoryStore implements TogetherlyStore {
       if (!input.conversationId) {
         throw new ApiError(400, "VALIDATION_ERROR", "conversationId is required");
       }
-      this.requireConversationMembership(input.conversationId, userId);
+      this.requireConversationMembership(input.conversationId, userId, activeWorkspaceId);
       conversationId = input.conversationId;
     }
 
@@ -2715,7 +2731,10 @@ export class MemoryStore implements TogetherlyStore {
       if (!mi) {
         throw new ApiError(404, "MEDIA_NOT_FOUND", "Media item not found");
       }
-      if (activeWorkspaceId && mi.workspaceId && mi.workspaceId !== activeWorkspaceId) {
+      const effectiveWsId =
+        mi.workspaceId ??
+        (mi.conversationId ? this.conversations.get(mi.conversationId)?.workspaceId ?? null : null);
+      if (activeWorkspaceId && effectiveWsId !== activeWorkspaceId) {
         throw new ApiError(403, "FORBIDDEN", "You do not have access to this media item in the active space");
       }
       if (!this.canAccessMedia(userId, mi)) {

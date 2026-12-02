@@ -27,6 +27,13 @@ export class SlidingWindowRateLimiter {
 
   checkAndConsume(key: string, now = Date.now()): { allowed: boolean; retryAfterSec: number } {
     const cutoff = now - this.windowMs;
+    if (this.hits.size > 500) {
+      for (const [k, timestamps] of this.hits.entries()) {
+        if (timestamps.every((ts) => ts <= cutoff)) {
+          this.hits.delete(k);
+        }
+      }
+    }
     const existing = (this.hits.get(key) ?? []).filter((ts) => ts > cutoff);
 
     if (existing.length >= this.maxAttempts) {

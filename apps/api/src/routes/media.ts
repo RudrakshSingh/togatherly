@@ -3,10 +3,8 @@ import {
   createSignedUrlsSchema,
   createUploadIntentSchema,
 } from "@togetherly/types";
-import { parseBody } from "../lib/http.js";
+import { UUID_PATTERN, parseBody } from "../lib/http.js";
 import type { RouteContext } from "./auth.js";
-
-const UUID_PATTERN = "[0-9a-fA-F-]{36}";
 
 export async function handleMediaRoutes(
   path: string,
@@ -49,8 +47,8 @@ export async function handleMediaRoutes(
   const mediaMatch = new RegExp(`^/media/(${UUID_PATTERN})$`).exec(path);
   if (mediaMatch && method === "DELETE") {
     const mediaId = mediaMatch[1]!;
-    const user = await ctx.requireUser();
-    const result = await ctx.store.deleteMediaItem(user.id, mediaId);
+    const { userId } = await ctx.requireWorkspace();
+    const result = await ctx.store.deleteMediaItem(userId, mediaId);
     return { status: 200, body: result };
   }
 

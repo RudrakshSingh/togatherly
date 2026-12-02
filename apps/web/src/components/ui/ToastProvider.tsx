@@ -31,7 +31,7 @@ export function ToastContainer() {
 
   return (
     <div
-      className="fixed top-4 right-4 left-4 sm:left-auto sm:w-80 z-50 flex flex-col gap-2 pointer-events-none"
+      className="fixed top-4 right-4 left-4 sm:left-auto sm:w-80 z-50 flex flex-col gap-2 pointer-events-none safe-pt"
       aria-live="polite"
     >
       {toasts.map((t) => (
@@ -52,7 +52,7 @@ export function ToastContainer() {
           <button
             type="button"
             onClick={() => dismiss(t.id)}
-            className="text-ink-muted hover:text-ink"
+            className="text-ink-muted hover:text-ink -mr-1 -mt-1 p-1.5 rounded-lg"
             aria-label="Dismiss notification"
           >
             <X className="h-3.5 w-3.5" />

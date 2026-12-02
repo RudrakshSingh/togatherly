@@ -722,4 +722,99 @@ describe("Multi-Space Architecture (2-8 Members, Isolation & Lifecycle)", () => 
     });
     expect([403, 404]).toContain(bobReadDeleted.status);
   });
+
+  it("20. enforces CORS X-Workspace-Id header, strict UUID validation, /auth/me error propagation, and cross-space media isolation", async () => {
+    const store = new MemoryStore();
+    const api = createApiHandler(store);
+
+    const opt = await api({
+      method: "OPTIONS",
+      path: "/api/v1/tasks",
+      headers: { origin: "http://localhost:5173" },
+      query: {},
+      body: undefined,
+      clientIp: "127.0.0.1",
+    });
+    expect(opt.status).toBe(204);
+    expect(opt.headers["Access-Control-Allow-Headers"]).toContain("X-Workspace-Id");
+
+    const alice = await registerUser(api, "sec-alice@example.com", "Alice");
+    const spaceA = (
+      (await invoke(api, "POST", "/workspaces", { token: alice.accessToken, body: { name: "Space A" } }))
+        .body as { workspace: Workspace }
+    ).workspace;
+    const spaceB = (
+      (await invoke(api, "POST", "/workspaces", { token: alice.accessToken, body: { name: "Space B" } }))
+        .body as { workspace: Workspace }
+    ).workspace;
+
+    // Malformed 36-char string must not pass UUID route regex
+    const badTask = await invoke(api, "GET", "/tasks/------------------------------------", {
+      token: alice.accessToken,
+      workspaceId: spaceA.id,
+    });
+    expect(badTask.status).toBe(404);
+
+    // /auth/me must propagate invalid X-Workspace-Id instead of masking it
+    const badMe = await invoke(api, "GET", "/auth/me", {
+      token: alice.accessToken,
+      workspaceId: "not-a-valid-uuid",
+    });
+    expect(badMe.status).toBe(400);
+
+    // Cross-space upload intent targeting Space B conversation while active workspace is Space A must fail
+    const convB = (
+      (
+        await invoke(api, "POST", "/conversations/groups", {
+          token: alice.accessToken,
+          workspaceId: spaceB.id,
+          body: { name: "B Group", memberUserIds: [] },
+        })
+      ).body as { conversation: { id: string } }
+    ).conversation;
+
+    const crossUpload = await invoke(api, "POST", "/media/upload-intents", {
+      token: alice.accessToken,
+      workspaceId: spaceA.id,
+      body: {
+        scope: "conversation",
+        conversationId: convB.id,
+        kind: "image",
+        fileName: "photo.jpg",
+        mimeType: "image/jpeg",
+        fileSizeBytes: 1024,
+      },
+    });
+    expect(crossUpload.status).toBe(404);
+
+    // Legitimate Space B upload -> Space A cannot request signed URL for Space B conversation media
+    const okIntent = await invoke(api, "POST", "/media/upload-intents", {
+      token: alice.accessToken,
+      workspaceId: spaceB.id,
+      body: {
+        scope: "conversation",
+        conversationId: convB.id,
+        kind: "image",
+        fileName: "photo.jpg",
+        mimeType: "image/jpeg",
+        fileSizeBytes: 1024,
+      },
+    });
+    expect(okIntent.status).toBe(201);
+    const intentBody = okIntent.body as { intentId: string; storagePath: string };
+    store.setStorageObjectForTest(intentBody.storagePath, new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+    const completed = await invoke(api, "POST", `/media/upload-intents/${intentBody.intentId}/complete`, {
+      token: alice.accessToken,
+      body: {},
+    });
+    expect(completed.status).toBe(201);
+    const mediaId = (completed.body as { media: { id: string } }).media.id;
+
+    const crossSigned = await invoke(api, "POST", "/media/signed-urls", {
+      token: alice.accessToken,
+      workspaceId: spaceA.id,
+      body: { mediaIds: [mediaId] },
+    });
+    expect(crossSigned.status).toBe(403);
+  });
 });

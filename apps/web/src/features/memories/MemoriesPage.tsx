@@ -173,7 +173,7 @@ export function MemoriesPage() {
                       <button
                         type="button"
                         onClick={() => navigate(`/memories/${memory.id}`)}
-                        className="block h-full w-full text-left focus:outline-none"
+                        className="block h-full w-full text-left rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lavender"
                       >
                         <Card className="h-full overflow-hidden p-0 transition duration-200 group-hover:-translate-y-0.5 group-hover:shadow-md">
                         <div className="relative h-44 w-full overflow-hidden bg-ivory">

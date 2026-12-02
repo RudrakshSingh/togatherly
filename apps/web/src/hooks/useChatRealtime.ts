@@ -60,6 +60,7 @@ export function useChatRealtime(conversationId: string | null) {
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((s) => s.accessToken);
   const currentUserId = useAuthStore((s) => s.user?.id);
+  const workspaceId = useAuthStore((s) => s.activeSpaceId ?? s.workspace?.id);
   const setThreadConnected = useChatRealtimeStatus((s) => s.setThreadConnected);
 
   useEffect(() => {
@@ -97,9 +98,12 @@ export function useChatRealtime(conversationId: string | null) {
             conversation: ConversationSummary;
             readStates: MessageReadState[];
           }>(["conversation", conversationId]);
-          const convList = queryClient.getQueryData<{ conversations: ConversationSummary[] }>([
-            "conversations",
-          ]);
+          const convList = workspaceId
+            ? queryClient.getQueryData<{ conversations: ConversationSummary[] }>([
+                "conversations",
+                workspaceId,
+              ])
+            : undefined;
           const conv =
             convDetail?.conversation ??
             convList?.conversations.find((c) => c.id === conversationId);
@@ -109,7 +113,9 @@ export function useChatRealtime(conversationId: string | null) {
 
           if (row.reply_to_id || (row.sender_id && !senderMember)) {
             queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
-            queryClient.invalidateQueries({ queryKey: ["conversations"] });
+            if (workspaceId) {
+              queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+            }
             return;
           }
 
@@ -136,28 +142,30 @@ export function useChatRealtime(conversationId: string | null) {
           });
 
           const threadVisible = isPageVisible();
-          queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
-            ["conversations"],
-            (prev) => {
-              if (!prev) return prev;
-              return {
-                conversations: prev.conversations.map((c) =>
-                  c.id === conversationId
-                    ? {
-                        ...c,
-                        lastMessage: hydrated,
-                        lastMessageAt: hydrated.createdAt,
-                        // Do not increment unread badge when user is actively viewing this thread
-                        unreadCount:
-                          hydrated.senderId === currentUserId || threadVisible
-                            ? 0
-                            : c.unreadCount + 1,
-                      }
-                    : c
-                ),
-              };
-            }
-          );
+          if (workspaceId) {
+            queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
+              ["conversations", workspaceId],
+              (prev) => {
+                if (!prev) return prev;
+                return {
+                  conversations: prev.conversations.map((c) =>
+                    c.id === conversationId
+                      ? {
+                          ...c,
+                          lastMessage: hydrated,
+                          lastMessageAt: hydrated.createdAt,
+                          // Do not increment unread badge when user is actively viewing this thread
+                          unreadCount:
+                            hydrated.senderId === currentUserId || threadVisible
+                              ? 0
+                              : c.unreadCount + 1,
+                        }
+                      : c
+                  ),
+                };
+              }
+            );
+          }
         }
       )
       .on(
@@ -197,9 +205,10 @@ export function useChatRealtime(conversationId: string | null) {
             });
           }
 
-          queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
-            ["conversations"],
-            (prev) => {
+          if (workspaceId) {
+            queryClient.setQueryData<{ conversations: ConversationSummary[] }>(
+              ["conversations", workspaceId],
+              (prev) => {
               if (!prev) return prev;
               return {
                 conversations: prev.conversations.map((c) => {
@@ -218,6 +227,7 @@ export function useChatRealtime(conversationId: string | null) {
               };
             }
           );
+          }
         }
       )
       .on(
@@ -270,7 +280,9 @@ export function useChatRealtime(conversationId: string | null) {
           filter: `conversation_id=eq.${conversationId}`,
         },
         () => {
-          queryClient.invalidateQueries({ queryKey: ["conversations"] });
+          if (workspaceId) {
+            queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+          }
           queryClient.invalidateQueries({ queryKey: ["conversation", conversationId] });
         }
       )
@@ -292,7 +304,7 @@ export function useChatRealtime(conversationId: string | null) {
       setThreadConnected(false);
       supabase?.removeChannel(channel);
     };
-  }, [conversationId, accessToken, currentUserId, queryClient, setThreadConnected]);
+  }, [conversationId, accessToken, currentUserId, workspaceId, queryClient, setThreadConnected]);
 }
 
 export function useConversationListRealtime(activeConversationId: string | null = null) {

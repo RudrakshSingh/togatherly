@@ -80,7 +80,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
   ({ label, error, className, id, ...props }, ref) => {
     const inputId = id ?? props.name;
     return (
-      <div className="space-y-1.5">
+      <div className="min-w-0 space-y-1.5">
         {label && (
           <label htmlFor={inputId} className="block text-xs font-medium text-ink">
             {label}
@@ -152,12 +152,19 @@ export function Avatar({
     lg: "h-12 w-12 text-base",
   }[size];
   const initial = (name.trim()[0] ?? "T").toUpperCase();
+  const [imgFailed, setImgFailed] = React.useState(false);
 
-  if (url) {
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [url]);
+
+  if (url && !imgFailed) {
     return (
       <img
         src={url}
         alt={name}
+        decoding="async"
+        onError={() => setImgFailed(true)}
         className={cn("rounded-full object-cover border border-plum/15 shrink-0", dims)}
       />
     );
@@ -165,6 +172,7 @@ export function Avatar({
 
   return (
     <div
+      role="img"
       aria-label={name}
       className={cn(
         "rounded-full bg-rose-soft text-plum-dark font-semibold flex items-center justify-center border border-plum/15 shrink-0",
@@ -216,15 +224,30 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !loading) onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, loading, onCancel]);
+
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 bg-ink/40 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-ink/40 backdrop-blur-[2px] flex items-center justify-center p-4 safe-pb"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-title"
+      onClick={() => {
+        if (!loading) onCancel();
+      }}
     >
-      <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-card border border-plum/10 space-y-4">
+      <div
+        className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-card border border-plum/10 space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="space-y-1.5">
           <h3 id="confirm-title" className="text-base font-semibold text-ink">
             {title}

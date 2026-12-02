@@ -60,6 +60,13 @@ export function parseBody<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, rawBod
   return result.data;
 }
 
+export const UUID_PATTERN =
+  "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+
+export function isValidUuid(value: string): boolean {
+  return new RegExp(`^${UUID_PATTERN}$`).test(value);
+}
+
 export function parsePagination(query: Record<string, string | string[] | undefined>): {
   page: number;
   limit: number;
@@ -68,11 +75,14 @@ export function parsePagination(query: Record<string, string | string[] | undefi
   const rawPage = Array.isArray(query.page) ? query.page[0] : query.page;
   const rawLimit = Array.isArray(query.limit) ? query.limit[0] : query.limit;
 
-  const page = Math.max(1, Number.parseInt(rawPage ?? "1", 10) || 1);
-  const limit = Math.min(
-    PAGINATION_DEFAULTS.MAX_LIMIT,
-    Math.max(1, Number.parseInt(rawLimit ?? String(PAGINATION_DEFAULTS.LIMIT), 10) || PAGINATION_DEFAULTS.LIMIT)
-  );
+  const parsedPage = rawPage && /^\d+$/.test(rawPage) ? Number.parseInt(rawPage, 10) : 1;
+  const parsedLimit =
+    rawLimit && /^\d+$/.test(rawLimit)
+      ? Number.parseInt(rawLimit, 10)
+      : PAGINATION_DEFAULTS.LIMIT;
+
+  const page = Math.max(1, parsedPage);
+  const limit = Math.min(PAGINATION_DEFAULTS.MAX_LIMIT, Math.max(1, parsedLimit));
 
   return {
     page,
@@ -101,7 +111,7 @@ export function buildCorsHeaders(origin?: string): Record<string, string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Workspace-Id",
     Vary: "Origin",
   };
 
@@ -124,11 +134,11 @@ export function errorToResponse(err: unknown, corsHeaders: Record<string, string
     return { status: err.status, headers: corsHeaders, body };
   }
 
-  const message = err instanceof Error ? err.message : "Unexpected server error";
+  console.error("[errorToResponse] Unhandled internal error:", err instanceof Error ? err.message : "Unknown error");
   const body: ApiErrorBody = {
     error: {
       code: "INTERNAL_ERROR",
-      message,
+      message: "Unexpected server error",
     },
   };
   return { status: 500, headers: corsHeaders, body };

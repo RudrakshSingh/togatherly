@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { MotionConfig } from "framer-motion";
 import { useAuthStore } from "./stores/auth-store";
 import { api } from "./services/api";
@@ -85,6 +85,7 @@ function RequireWorkspace({ children }: { children: React.ReactNode }) {
 
 function SessionSync() {
   const { accessToken, activeSpaceId, setSession, setActiveSpaceId, clearSession } = useAuthStore();
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (!accessToken) return;
     let active = true;
@@ -107,12 +108,13 @@ function SessionSync() {
           setActiveSpaceId(null);
           return;
         }
+        queryClient.clear();
         clearSession();
       });
     return () => {
       active = false;
     };
-  }, [accessToken, activeSpaceId, setSession, setActiveSpaceId, clearSession]);
+  }, [accessToken, activeSpaceId, setSession, setActiveSpaceId, clearSession, queryClient]);
   return null;
 }
 

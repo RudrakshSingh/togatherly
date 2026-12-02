@@ -54,7 +54,7 @@ import type {
   WorkspaceMember,
   WorkspaceSummary,
 } from "@togetherly/types";
-import { CHAT_LIMITS, MEDIA_LIMITS } from "@togetherly/config";
+import { CHAT_LIMITS, MEDIA_LIMITS, WORKSPACE_LIMITS } from "@togetherly/config";
 import { ApiError } from "./http.js";
 import {
   extensionForMime,
@@ -307,16 +307,16 @@ export class SupabaseStore implements TogetherlyStore {
       .single();
 
     if (error) {
+      if (error.code === "PGRST116") {
+        throw new ApiError(404, "PROFILE_NOT_FOUND", "User profile not found");
+      }
+
       console.error("[getProfileById] Supabase query failed:", {
         code: error.code,
         message: error.message,
         details: error.details,
         hint: error.hint,
       });
-
-      if (error.code === "PGRST116") {
-        throw new ApiError(404, "PROFILE_NOT_FOUND", "User profile not found");
-      }
 
       throw new ApiError(
         500,
@@ -903,8 +903,12 @@ export class SupabaseStore implements TogetherlyStore {
     expiresAt: string
   ): Promise<void> {
     const members = await this.getWorkspaceMembers(workspaceId);
-    if (members.length >= 2) {
-      throw new ApiError(409, "WORKSPACE_FULL", "Workspace already has the maximum of 2 members");
+    if (members.length >= WORKSPACE_LIMITS.MAX_MEMBERS) {
+      throw new ApiError(
+        409,
+        "WORKSPACE_FULL",
+        `Space already has the maximum of ${WORKSPACE_LIMITS.MAX_MEMBERS} members`
+      );
     }
 
     // Invalidate previous unused codes from this workspace so only the newest active code remains valid
@@ -2199,7 +2203,7 @@ export class SupabaseStore implements TogetherlyStore {
     }
 
     const conv = convRes.data as ConversationRow;
-    if (workspaceId && conv.workspace_id && conv.workspace_id !== workspaceId) {
+    if (workspaceId && conv.workspace_id !== workspaceId) {
       throw new ApiError(404, "CONVERSATION_NOT_FOUND", "Conversation not found in active space");
     }
 
@@ -3311,7 +3315,11 @@ export class SupabaseStore implements TogetherlyStore {
       if (!input.conversationId) {
         throw new ApiError(400, "VALIDATION_ERROR", "conversationId is required");
       }
-      await this.requireSupabaseConversationMembership(input.conversationId, userId);
+      await this.requireSupabaseConversationMembership(
+        input.conversationId,
+        userId,
+        activeWorkspaceId
+      );
       conversationId = input.conversationId;
     }
 
@@ -3525,12 +3533,36 @@ export class SupabaseStore implements TogetherlyStore {
 
       const rangeRes = await fetch(readSign.signedUrl, {
         headers: { Range: "bytes=0-31" },
+        signal: AbortSignal.timeout(8000),
       });
       if (!rangeRes.ok) {
         throw new ApiError(502, "STORAGE_ERROR", "Failed to read object header bytes");
       }
-      const buf = new Uint8Array(await rangeRes.arrayBuffer());
-      const headerBytes = buf.slice(0, 32);
+      let headerBytes: Uint8Array;
+      if (rangeRes.body) {
+        const reader = rangeRes.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (total < 32) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          chunks.push(value);
+          total += value.byteLength;
+        }
+        await reader.cancel().catch(() => undefined);
+        const combined = new Uint8Array(Math.min(32, total));
+        let offset = 0;
+        for (const chunk of chunks) {
+          const take = Math.min(chunk.byteLength, 32 - offset);
+          combined.set(chunk.subarray(0, take), offset);
+          offset += take;
+          if (offset >= 32) break;
+        }
+        headerBytes = combined;
+      } else {
+        const buf = new Uint8Array(await rangeRes.arrayBuffer());
+        headerBytes = buf.slice(0, 32);
+      }
 
       const kind: MediaKind = claimed.expected_mime_type.startsWith("video/")
         ? "video"
@@ -3642,12 +3674,97 @@ export class SupabaseStore implements TogetherlyStore {
       throw new ApiError(404, "MEDIA_NOT_FOUND", "One or more media items were not found");
     }
 
+    const wsIds = Array.from(
+      new Set(mediaList.map((m) => m.workspace_id).filter((id): id is string => Boolean(id)))
+    );
+    const convIds = Array.from(
+      new Set(mediaList.map((m) => m.conversation_id).filter((id): id is string => Boolean(id)))
+    );
+    const convMediaIds = mediaList.filter((m) => m.conversation_id && !m.is_memory).map((m) => m.id);
+
+    const [wsMemRes, convMemRes, convRes, attRes] = await Promise.all([
+      wsIds.length > 0
+        ? this.admin
+            .from("workspace_members")
+            .select("workspace_id")
+            .eq("user_id", userId)
+            .in("workspace_id", wsIds)
+        : Promise.resolve({ data: [] as Array<{ workspace_id: string }>, error: null }),
+      convIds.length > 0
+        ? this.admin
+            .from("conversation_members")
+            .select("conversation_id")
+            .eq("user_id", userId)
+            .in("conversation_id", convIds)
+        : Promise.resolve({ data: [] as Array<{ conversation_id: string }>, error: null }),
+      convIds.length > 0
+        ? this.admin.from("conversations").select("id, workspace_id").in("id", convIds)
+        : Promise.resolve({
+            data: [] as Array<{ id: string; workspace_id: string | null }>,
+            error: null,
+          }),
+      convMediaIds.length > 0
+        ? this.admin
+            .from("message_attachments")
+            .select("media_id, messages!inner(deleted_at)")
+            .in("media_id", convMediaIds)
+        : Promise.resolve({
+            data: [] as Array<{ media_id: string; messages: { deleted_at: string | null } }>,
+            error: null,
+          }),
+    ]);
+
+    if (wsMemRes.error) throw new ApiError(500, "DB_ERROR", "Unable to verify space access");
+    if (convMemRes.error) throw new ApiError(500, "DB_ERROR", "Unable to verify conversation access");
+    if (convRes.error) throw new ApiError(500, "DB_ERROR", "Unable to verify conversation scope");
+
+    const allowedWsIds = new Set(
+      ((wsMemRes.data ?? []) as Array<{ workspace_id: string }>).map((r) => r.workspace_id)
+    );
+    const allowedConvIds = new Set(
+      ((convMemRes.data ?? []) as Array<{ conversation_id: string }>).map((r) => r.conversation_id)
+    );
+    const convWsMap = new Map(
+      ((convRes.data ?? []) as Array<{ id: string; workspace_id: string | null }>).map((c) => [
+        c.id,
+        c.workspace_id,
+      ])
+    );
+
+    const attachmentStates = new Map<string, { total: number; nonDeleted: number }>();
+    for (const att of (attRes.data ?? []) as unknown as Array<{
+      media_id: string;
+      messages: { deleted_at: string | null } | Array<{ deleted_at: string | null }>;
+    }>) {
+      const msg = Array.isArray(att.messages) ? att.messages[0] : att.messages;
+      const cur = attachmentStates.get(att.media_id) ?? { total: 0, nonDeleted: 0 };
+      cur.total += 1;
+      if (!msg || msg.deleted_at === null) cur.nonDeleted += 1;
+      attachmentStates.set(att.media_id, cur);
+    }
+
     for (const mi of mediaList) {
-      if (activeWorkspaceId && mi.workspace_id && mi.workspace_id !== activeWorkspaceId) {
-        throw new ApiError(403, "FORBIDDEN", "You do not have access to this media item in the active space");
+      const effectiveWsId =
+        mi.workspace_id ?? (mi.conversation_id ? convWsMap.get(mi.conversation_id) ?? null : null);
+      if (activeWorkspaceId && effectiveWsId !== activeWorkspaceId) {
+        throw new ApiError(
+          403,
+          "FORBIDDEN",
+          "You do not have access to this media item in the active space"
+        );
       }
-      const allowed = await this.canAccessSupabaseMedia(userId, mi);
-      if (!allowed) {
+
+      if (mi.conversation_id) {
+        if (!allowedConvIds.has(mi.conversation_id)) {
+          throw new ApiError(403, "FORBIDDEN", "You do not have access to this media item");
+        }
+        if (!mi.is_memory) {
+          const st = attachmentStates.get(mi.id);
+          if (st && st.total > 0 && st.nonDeleted === 0) {
+            throw new ApiError(403, "FORBIDDEN", "This media item is no longer available");
+          }
+        }
+      } else if (!mi.workspace_id || !allowedWsIds.has(mi.workspace_id)) {
         throw new ApiError(403, "FORBIDDEN", "You do not have access to this media item");
       }
     }
@@ -3930,19 +4047,25 @@ export class SupabaseStore implements TogetherlyStore {
     if (input.memoryDate !== undefined) patch.memory_date = input.memoryDate;
     if (input.coverMediaId !== undefined) patch.cover_media_id = input.coverMediaId;
 
+    const idsToValidate = new Set<string>(input.mediaIds ?? []);
+    if (input.coverMediaId) {
+      idsToValidate.add(input.coverMediaId);
+    }
+    if (idsToValidate.size > 0) {
+      const validateArr = Array.from(idsToValidate);
+      const { data: found, error: mediaErr } = await this.admin
+        .from("media_items")
+        .select("id, workspace_id")
+        .in("id", validateArr);
+      if (mediaErr) throw new ApiError(500, "DB_ERROR", "Unable to validate memory media");
+      const valid = (found ?? []) as Array<{ id: string; workspace_id: string | null }>;
+      if (valid.length !== validateArr.length || valid.some((v) => v.workspace_id !== workspaceId)) {
+        throw new ApiError(400, "INVALID_MEDIA", "Memory media must belong to the same workspace");
+      }
+    }
+
     if (input.mediaIds !== undefined) {
       const uniqueIds = Array.from(new Set(input.mediaIds));
-      if (uniqueIds.length > 0) {
-        const { data: found, error: mediaErr } = await this.admin
-          .from("media_items")
-          .select("id, workspace_id")
-          .in("id", uniqueIds);
-        if (mediaErr) throw new ApiError(500, "DB_ERROR", mediaErr.message);
-        const valid = (found ?? []) as Array<{ id: string; workspace_id: string | null }>;
-        if (valid.length !== uniqueIds.length || valid.some((v) => v.workspace_id !== workspaceId)) {
-          throw new ApiError(400, "INVALID_MEDIA", "Memory media must belong to the same workspace");
-        }
-      }
       if (
         input.coverMediaId === undefined &&
         existing.coverMediaId &&
@@ -3983,17 +4106,16 @@ export class SupabaseStore implements TogetherlyStore {
       retainedIds.add(effectiveCoverId);
     }
 
-    let cleanedAny = false;
-    for (const candidateId of previousCandidateIds) {
-      if (!retainedIds.has(candidateId)) {
-        const { data: deleted } = await this.admin.rpc("delete_media_if_unreferenced", {
-          p_media_id: candidateId,
-        });
-        if (deleted) cleanedAny = true;
+    const removeCandidates = Array.from(previousCandidateIds).filter((id) => !retainedIds.has(id));
+    if (removeCandidates.length > 0) {
+      const results = await Promise.all(
+        removeCandidates.map((candidateId) =>
+          this.admin.rpc("delete_media_if_unreferenced", { p_media_id: candidateId })
+        )
+      );
+      if (results.some((r) => Boolean(r.data))) {
+        void this.drainStorageCleanup(MEDIA_LIMITS.CLEANUP_BATCH_LIMIT).catch(() => undefined);
       }
-    }
-    if (cleanedAny) {
-      void this.drainStorageCleanup(MEDIA_LIMITS.CLEANUP_BATCH_LIMIT).catch(() => undefined);
     }
 
     return this.getMemoryById(workspaceId, memoryId);

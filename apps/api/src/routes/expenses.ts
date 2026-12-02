@@ -4,10 +4,8 @@ import {
   createSettlementSchema,
   updateExpenseSchema,
 } from "@togetherly/types";
-import { ApiError, parseBody } from "../lib/http.js";
+import { ApiError, UUID_PATTERN, parseBody } from "../lib/http.js";
 import type { RouteContext } from "./auth.js";
-
-const UUID_PATTERN = "[0-9a-fA-F-]{36}";
 
 function firstQuery(val: string | string[] | undefined): string | undefined {
   return Array.isArray(val) ? val[0] : val;
@@ -49,7 +47,14 @@ export async function handleExpenseRoutes(
     const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(50, rawLimit) : 20;
 
     const rawCat = firstQuery(ctx.req.query.category);
-    const category = rawCat ? ExpenseCategorySchema.parse(rawCat) : undefined;
+    let category: ReturnType<typeof ExpenseCategorySchema.parse> | undefined;
+    if (rawCat) {
+      const catResult = ExpenseCategorySchema.safeParse(rawCat);
+      if (!catResult.success) {
+        throw new ApiError(400, "VALIDATION_ERROR", "Invalid expense category");
+      }
+      category = catResult.data;
+    }
     const from = firstQuery(ctx.req.query.from);
     const to = firstQuery(ctx.req.query.to);
     const memberId = firstQuery(ctx.req.query.memberId);

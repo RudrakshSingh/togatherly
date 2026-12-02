@@ -5,7 +5,7 @@ import {
   updateWorkspaceSchema,
 } from "@togetherly/types";
 import { WORKSPACE_LIMITS } from "@togetherly/config";
-import { ApiError, parseBody } from "../lib/http.js";
+import { ApiError, UUID_PATTERN, parseBody } from "../lib/http.js";
 import {
   generateSixDigitInviteCode,
   hashInviteCode,
@@ -49,6 +49,9 @@ export async function handleWorkspaceRoutes(
   if (path === "/workspaces/current" && method === "PATCH") {
     const { userId, workspaceId } = await ctx.requireWorkspace();
     const input = parseBody(updateWorkspaceSchema, ctx.req.body);
+    if (Object.keys(input).length === 0) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Provide at least one space field to update");
+    }
     const workspace = await ctx.store.updateWorkspace(workspaceId, userId, input);
     return { status: 200, body: { workspace } };
   }
@@ -76,7 +79,9 @@ export async function handleWorkspaceRoutes(
     return { status: 200, body: { members } };
   }
 
-  const removeCurrentMemberMatch = /^\/workspaces\/current\/members\/([0-9a-fA-F-]{36})$/.exec(path);
+  const removeCurrentMemberMatch = new RegExp(
+    `^/workspaces/current/members/(${UUID_PATTERN})$`
+  ).exec(path);
   if (removeCurrentMemberMatch && method === "DELETE") {
     const targetUserId = removeCurrentMemberMatch[1]!;
     const { userId, workspaceId } = await ctx.requireWorkspace();
@@ -104,8 +109,9 @@ export async function handleWorkspaceRoutes(
 
   if (path === "/workspaces/join" && method === "POST") {
     const user = await ctx.requireUser();
-    const limiterKey = `${user.id}:${ctx.req.clientIp}`;
-    const rateCheck = joinRateLimiter.checkAndConsume(limiterKey);
+    const userRate = joinRateLimiter.checkAndConsume(`user:${user.id}`);
+    const ipRate = joinRateLimiter.checkAndConsume(`ip:${user.id}:${ctx.req.clientIp}`);
+    const rateCheck = !userRate.allowed ? userRate : ipRate;
     if (!rateCheck.allowed) {
       throw new ApiError(
         429,
@@ -128,7 +134,7 @@ export async function handleWorkspaceRoutes(
     };
   }
 
-  const membersMatch = /^\/workspaces\/([0-9a-fA-F-]{36})\/members$/.exec(path);
+  const membersMatch = new RegExp(`^/workspaces/(${UUID_PATTERN})/members$`).exec(path);
   if (membersMatch && method === "GET") {
     const targetWorkspaceId = membersMatch[1]!;
     const user = await ctx.requireUser();
