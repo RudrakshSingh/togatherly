@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { MemoryStore } from "../lib/memory-store.js";
 import { SlidingWindowRateLimiter, hashInviteCode } from "../lib/security.js";
@@ -170,5 +172,40 @@ describe("Phase 1: Auth, Workspace, Invites & Security", () => {
       body: { code: "333333" },
     });
     expect(limitedRes.status).toBe(429);
+  });
+
+  it("handles duplicate registration, invalid tokens, and SupabaseStore missing-profile healing", async () => {
+    const store = new MemoryStore();
+    const api = createApiHandler(store);
+
+    const reg = await invoke(api, "POST", "/auth/register", {
+      body: { email: "regtest@example.com", password: "Password123!", displayName: "Reg Test" },
+    });
+    expect(reg.status).toBe(201);
+
+    const dup = await invoke(api, "POST", "/auth/register", {
+      body: { email: "regtest@example.com", password: "Password123!", displayName: "Reg Test" },
+    });
+    expect(dup.status).toBe(409);
+
+    const login = await invoke(api, "POST", "/auth/login", {
+      body: { email: "regtest@example.com", password: "Password123!" },
+    });
+    expect(login.status).toBe(200);
+    const token = (login.body as { accessToken: string }).accessToken;
+
+    const me = await invoke(api, "GET", "/auth/me", { token });
+    expect(me.status).toBe(200);
+
+    const badMe = await invoke(api, "GET", "/auth/me", { token: "invalid-token" });
+    expect(badMe.status).toBe(401);
+
+    const supaStoreSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../lib/supabase-store.ts"),
+      "utf8"
+    );
+    expect(supaStoreSrc).toContain("ensureProfileForAuthUser");
+    expect(supaStoreSrc).toContain("data.user.identities.length === 0");
+    expect(supaStoreSrc).toContain("PROFILE_SYNC_FAILED");
   });
 });

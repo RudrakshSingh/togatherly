@@ -332,6 +332,86 @@ export class SupabaseStore implements TogetherlyStore {
     return mapProfile(data as ProfileRow);
   }
 
+  private deriveSafeDisplayName(
+    preferred?: string | null,
+    metadata?: Record<string, unknown> | null,
+    email?: string | null
+  ): string {
+    const rawMeta =
+      metadata && typeof metadata.display_name === "string" ? metadata.display_name : null;
+    const emailLocal = email ? email.split("@")[0] : null;
+    let candidate = (preferred ?? rawMeta ?? emailLocal ?? "Partner").trim();
+    if (candidate.length < 2) {
+      candidate = `${candidate || "T"} User`.trim();
+    }
+    return candidate.slice(0, 40);
+  }
+
+  /**
+   * Ensures a verified Supabase Auth user has a corresponding `public.profiles` row,
+   * safely healing partially registered users without modifying unrelated records.
+   */
+  private async ensureProfileForAuthUser(
+    authUser: {
+      id: string;
+      email?: string | null;
+      user_metadata?: Record<string, unknown> | null;
+    },
+    preferredDisplayName?: string
+  ): Promise<Profile> {
+    const { data: existing, error: fetchErr } = await this.admin
+      .from("profiles")
+      .select("*")
+      .eq("id", authUser.id)
+      .maybeSingle();
+
+    if (fetchErr) {
+      console.error("[ensureProfileForAuthUser] Lookup failed:", {
+        code: fetchErr.code,
+        message: fetchErr.message,
+      });
+      throw new ApiError(500, "PROFILE_LOOKUP_FAILED", "Unable to load user profile");
+    }
+
+    if (existing) {
+      return mapProfile(existing as ProfileRow);
+    }
+
+    const email = authUser.email?.trim();
+    if (!email) {
+      throw new ApiError(500, "PROFILE_SYNC_FAILED", "Verified account is missing an email address");
+    }
+
+    const displayName = this.deriveSafeDisplayName(
+      preferredDisplayName,
+      authUser.user_metadata,
+      email
+    );
+
+    const { data: upserted, error: upsertErr } = await this.admin
+      .from("profiles")
+      .upsert(
+        {
+          id: authUser.id,
+          email,
+          display_name: displayName,
+        },
+        { onConflict: "id" }
+      )
+      .select("*")
+      .single();
+
+    if (upsertErr || !upserted) {
+      console.error("[ensureProfileForAuthUser] Upsert failed:", {
+        code: upsertErr?.code,
+        message: upsertErr?.message,
+      });
+      throw new ApiError(500, "PROFILE_SYNC_FAILED", "Unable to initialize user profile");
+    }
+
+    return mapProfile(upserted as ProfileRow);
+  }
+
   private async ensureValidAssignees(workspaceId: string, assigneeIds: string[]): Promise<string[]> {
     const unique = Array.from(new Set(assigneeIds));
     if (unique.length === 0) return [];
@@ -384,17 +464,23 @@ export class SupabaseStore implements TogetherlyStore {
       throw new ApiError(status, "REGISTER_FAILED", msg);
     }
 
-    // Ensure profile exists even if trigger is asynchronous
-    await this.admin.from("profiles").upsert(
+    // Supabase Auth returns an obfuscated user with empty identities when email already exists
+    if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new ApiError(
+        409,
+        "REGISTER_FAILED",
+        "An account with this email already exists. Please sign in instead."
+      );
+    }
+
+    const profile = await this.ensureProfileForAuthUser(
       {
         id: data.user.id,
-        email: input.email,
-        display_name: input.displayName,
+        email: data.user.email ?? input.email,
+        user_metadata: (data.user.user_metadata as Record<string, unknown> | undefined) ?? null,
       },
-      { onConflict: "id" }
+      input.displayName
     );
-
-    const profile = await this.getProfileById(data.user.id);
     if (!data.session) {
       return {
         confirmationRequired: true,
@@ -422,7 +508,11 @@ export class SupabaseStore implements TogetherlyStore {
       throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid email or password");
     }
 
-    const profile = await this.getProfileById(data.user.id);
+    const profile = await this.ensureProfileForAuthUser({
+      id: data.user.id,
+      email: data.user.email ?? input.email,
+      user_metadata: (data.user.user_metadata as Record<string, unknown> | undefined) ?? null,
+    });
     return {
       user: profile,
       accessToken: data.session.access_token,
@@ -444,8 +534,15 @@ export class SupabaseStore implements TogetherlyStore {
   }
 
   async authenticate(accessToken: string): Promise<Profile> {
-    const userId = await this.authenticateUserId(accessToken);
-    return this.getProfileById(userId);
+    const { data, error } = await this.admin.auth.getUser(accessToken);
+    if (error || !data.user) {
+      throw new ApiError(401, "UNAUTHORIZED", "Invalid or expired session");
+    }
+    return this.ensureProfileForAuthUser({
+      id: data.user.id,
+      email: data.user.email ?? null,
+      user_metadata: (data.user.user_metadata as Record<string, unknown> | undefined) ?? null,
+    });
   }
 
   async updateProfile(userId: string, input: UpdateProfileInput): Promise<Profile> {
