@@ -352,6 +352,19 @@ export const updateMemorySchema = z.object({
 });
 export type UpdateMemoryInput = z.infer<typeof updateMemorySchema>;
 
+export const deleteAccountSchema = z.object({
+  password: z.string().min(1, "Current password is required"),
+  confirmation: z.literal("DELETE MY ACCOUNT", {
+    errorMap: () => ({ message: 'Type "DELETE MY ACCOUNT" to confirm' }),
+  }),
+});
+export type DeleteAccountInput = z.infer<typeof deleteAccountSchema>;
+
+export interface DeleteAccountResult {
+  deleted: boolean;
+  cleanup: CleanupDrainResult;
+}
+
 // ============================================================================
 // Domain Entities & API Response Types
 // ============================================================================

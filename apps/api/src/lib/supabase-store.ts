@@ -19,6 +19,8 @@ import type {
   CreateReminderInput,
   CreateTaskInput,
   CreateUploadIntentInput,
+  DeleteAccountInput,
+  DeleteAccountResult,
   LoginInput,
   MarkConversationReadInput,
   MediaItem,
@@ -259,6 +261,7 @@ function getWeekStart(date: Date): Date {
 export class SupabaseStore implements TogetherlyStore {
   private readonly admin: SupabaseClient;
   private readonly authClient: SupabaseClient;
+  private readonly deletingUsers = new Set<string>();
 
   constructor() {
     const url = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
@@ -450,6 +453,79 @@ export class SupabaseStore implements TogetherlyStore {
       throw new ApiError(400, "PROFILE_UPDATE_FAILED", error?.message ?? "Could not update profile");
     }
     return mapProfile(data as ProfileRow);
+  }
+
+  async deleteAccount(
+    userId: string,
+    accessToken: string | null,
+    input: DeleteAccountInput
+  ): Promise<DeleteAccountResult> {
+    if (this.deletingUsers.has(userId)) {
+      throw new ApiError(
+        409,
+        "ACCOUNT_DELETION_IN_PROGRESS",
+        "Account deletion is already in progress"
+      );
+    }
+
+    this.deletingUsers.add(userId);
+    try {
+      const profile = await this.getProfileById(userId);
+
+      // Re-authenticate with current password before destructive deletion
+      const { data: reauthData, error: reauthErr } =
+        await this.authClient.auth.signInWithPassword({
+          email: profile.email,
+          password: input.password,
+        });
+
+      if (reauthErr || !reauthData.user || reauthData.user.id !== userId) {
+        throw new ApiError(401, "INVALID_PASSWORD", "Current password is incorrect");
+      }
+
+      if (reauthData.session?.access_token) {
+        await this.admin.auth.admin
+          .signOut(reauthData.session.access_token)
+          .catch(() => undefined);
+      }
+
+      // Revoke active session before deleting auth user
+      if (accessToken) {
+        await this.admin.auth.admin
+          .signOut(accessToken, "global")
+          .catch(() => undefined);
+      }
+
+      // Deleting the auth user cascades to profiles -> trg_profiles_before_delete
+      // executes prepare_account_deletion() atomically in the same DB transaction.
+      const { error: deleteErr } = await this.admin.auth.admin.deleteUser(userId);
+      if (deleteErr) {
+        const msg = deleteErr.message.toLowerCase();
+        if (!msg.includes("not found")) {
+          throw new ApiError(
+            500,
+            "ACCOUNT_DELETE_FAILED",
+            "Unable to delete account. Please try again."
+          );
+        }
+      }
+
+      let cleanup: CleanupDrainResult = {
+        sweptIntents: 0,
+        claimedCount: 0,
+        deletedCount: 0,
+        failedCount: 0,
+      };
+      try {
+        cleanup = await this.drainStorageCleanup(MEDIA_LIMITS.CLEANUP_BATCH_LIMIT);
+      } catch {
+        cleanup = { sweptIntents: 0, claimedCount: 0, deletedCount: 0, failedCount: 1 };
+      }
+
+      return { deleted: true, cleanup };
+    } finally {
+      this.deletingUsers.delete(userId);
+    }
   }
 
   async createWorkspace(userId: string, name: string): Promise<Workspace> {

@@ -1,4 +1,4 @@
-import { loginSchema, registerSchema, updateProfileSchema } from "@togetherly/types";
+import { deleteAccountSchema, loginSchema, registerSchema, updateProfileSchema } from "@togetherly/types";
 import { ApiError, parseBody, type ApiRequest } from "../lib/http.js";
 import type { TogetherlyStore } from "../lib/store.js";
 
@@ -55,6 +55,13 @@ export async function handleAuthRoutes(
     }
     const updated = await ctx.store.updateProfile(user.id, input);
     return { status: 200, body: { user: updated } };
+  }
+
+  if (path === "/account" && method === "DELETE") {
+    const user = await ctx.requireUser();
+    const input = parseBody(deleteAccountSchema, ctx.req.body);
+    const result = await ctx.store.deleteAccount(user.id, ctx.accessToken, input);
+    return { status: 200, body: result };
   }
 
   return null;

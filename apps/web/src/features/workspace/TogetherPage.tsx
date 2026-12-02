@@ -2,7 +2,7 @@ import { Suspense, lazy, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Copy,
   Check,
@@ -13,6 +13,8 @@ import {
   Download,
   BarChart3,
   UserCog,
+  ShieldAlert,
+  Trash2,
 } from "lucide-react";
 import { updateProfileSchema, type UpdateProfileInput } from "@togetherly/types";
 import { api, ApiClientError } from "../../services/api";
@@ -28,6 +30,7 @@ import {
 } from "../../components/ui/Primitives";
 import { useToastStore } from "../../components/ui/ToastProvider";
 import { PageTransition } from "../../components/ui/MotionPrimitives";
+import { DeleteAccountModal } from "./DeleteAccountModal";
 
 const AnalyticsCharts = lazy(() =>
   import("../analytics/AnalyticsCharts").then((m) => ({ default: m.AnalyticsCharts }))
@@ -35,12 +38,14 @@ const AnalyticsCharts = lazy(() =>
 
 export function TogetherPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { user, workspace, members, setUser, clearSession } = useAuthStore();
   const pushToast = useToastStore((s) => s.push);
   const { canInstall, install } = usePwaInstall();
 
   const [inviteInfo, setInviteInfo] = useState<{ code: string; expiresAt: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
 
   const analyticsQuery = useQuery({
     queryKey: ["analytics", workspace?.id],
@@ -273,7 +278,45 @@ export function TogetherPage() {
           </div>
         )}
       </Card>
+
+      {/* Danger Zone / Account Deletion */}
+      <Card className="p-4 sm:p-5 border-rose-200 bg-rose-50/35 space-y-3">
+        <div className="flex items-center gap-2 text-rose-700">
+          <ShieldAlert className="h-4 w-4" />
+          <h2 className="text-sm font-semibold">Danger zone</h2>
+        </div>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-medium text-ink">Delete account</p>
+            <p className="text-xs text-ink-muted">
+              Permanently delete your account, profile, and personal data. Shared workspace data
+              is preserved for your partner if they remain.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            className="shrink-0 self-start sm:self-center"
+            onClick={() => setDeleteAccountOpen(true)}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Delete account</span>
+          </Button>
+        </div>
+      </Card>
       </div>
+
+      <DeleteAccountModal
+        open={deleteAccountOpen}
+        onClose={() => setDeleteAccountOpen(false)}
+        onDeleted={() => {
+          setDeleteAccountOpen(false);
+          queryClient.clear();
+          clearSession();
+          navigate("/login", { replace: true });
+        }}
+      />
     </PageTransition>
   );
 }

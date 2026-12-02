@@ -19,6 +19,8 @@ import type {
   CreateReminderInput,
   CreateTaskInput,
   CreateUploadIntentInput,
+  DeleteAccountInput,
+  DeleteAccountResult,
   LoginInput,
   MarkConversationReadInput,
   MediaItem,
@@ -319,6 +321,209 @@ export class MemoryStore implements TogetherlyStore {
   async authenticate(accessToken: string): Promise<Profile> {
     const uid = await this.authenticateUserId(accessToken);
     return this.users.get(uid)!.profile;
+  }
+
+  private readonly deletingUsers = new Set<string>();
+
+  async deleteAccount(
+    userId: string,
+    _accessToken: string | null,
+    input: DeleteAccountInput
+  ): Promise<DeleteAccountResult> {
+    if (this.deletingUsers.has(userId)) {
+      throw new ApiError(
+        409,
+        "ACCOUNT_DELETION_IN_PROGRESS",
+        "Account deletion is already in progress"
+      );
+    }
+
+    this.deletingUsers.add(userId);
+    try {
+      const user = this.users.get(userId);
+      if (!user) {
+        throw new ApiError(401, "UNAUTHORIZED", "Account not found");
+      }
+
+      if (user.passwordHash !== this.hashPw(input.password)) {
+        throw new ApiError(401, "INVALID_PASSWORD", "Current password is incorrect");
+      }
+
+      // 0. Enqueue user avatar & uncompleted upload intents
+      if (user.profile.avatarUrl?.startsWith(`avatars/${userId}/`)) {
+        this.enqueueCleanupPath(user.profile.avatarUrl);
+      }
+      for (const [intentId, intent] of Array.from(this.uploadIntents.entries())) {
+        if (intent.userId === userId) {
+          if (intent.completedAt === null) {
+            this.enqueueCleanupPath(intent.storagePath);
+          }
+          this.uploadIntents.delete(intentId);
+        }
+      }
+
+      // 1. Workspace continuity
+      const userWsIds = Array.from(
+        new Set(this.members.filter((m) => m.userId === userId).map((m) => m.workspaceId))
+      );
+      for (const wsId of userWsIds) {
+        const selfMemIdx = this.members.findIndex(
+          (m) => m.workspaceId === wsId && m.userId === userId
+        );
+        const selfRole = selfMemIdx >= 0 ? this.members[selfMemIdx]!.role : "member";
+        if (selfMemIdx >= 0) {
+          this.members.splice(selfMemIdx, 1);
+        }
+
+        const partner = this.members.find((m) => m.workspaceId === wsId && m.userId !== userId);
+        const ws = this.workspaces.get(wsId);
+        if (partner && ws) {
+          if (selfRole === "owner") {
+            partner.role = "owner";
+          }
+          if (ws.createdBy === userId) {
+            ws.createdBy = partner.userId;
+          }
+        } else {
+          // Sole member -> delete workspace and all workspace-scoped data
+          this.workspaces.delete(wsId);
+          for (const [k, inv] of Array.from(this.invites.entries())) {
+            if (inv.workspaceId === wsId) this.invites.delete(k);
+          }
+          for (const [tid, t] of Array.from(this.tasks.entries())) {
+            if (t.workspaceId === wsId) this.tasks.delete(tid);
+          }
+          for (let i = this.comments.length - 1; i >= 0; i--) {
+            if (this.comments[i]!.workspaceId === wsId) this.comments.splice(i, 1);
+          }
+          for (const [eid, ev] of Array.from(this.events.entries())) {
+            if (ev.workspaceId === wsId) this.events.delete(eid);
+          }
+          for (const [rid, rem] of Array.from(this.reminders.entries())) {
+            if (rem.workspaceId === wsId) this.reminders.delete(rid);
+          }
+          for (let i = this.activities.length - 1; i >= 0; i--) {
+            if (this.activities[i]!.workspaceId === wsId) this.activities.splice(i, 1);
+          }
+          for (const [memId, mem] of Array.from(this.memories.entries())) {
+            if (mem.workspaceId === wsId) {
+              this.memories.delete(memId);
+              for (let i = this.memoryMedia.length - 1; i >= 0; i--) {
+                if (this.memoryMedia[i]!.memoryId === memId) this.memoryMedia.splice(i, 1);
+              }
+            }
+          }
+          for (const [mid, mi] of Array.from(this.mediaItems.entries())) {
+            if (mi.workspaceId === wsId) {
+              this.enqueueCleanupPath(mi.storagePath);
+              this.mediaItems.delete(mid);
+            }
+          }
+        }
+      }
+
+      // 2. Conversations & messages
+      const userConvIds = Array.from(
+        new Set(
+          this.conversationMembers
+            .filter((cm) => cm.userId === userId)
+            .map((cm) => cm.conversationId)
+        )
+      );
+      for (const convId of userConvIds) {
+        const conv = this.conversations.get(convId);
+        for (let i = this.conversationMembers.length - 1; i >= 0; i--) {
+          if (
+            this.conversationMembers[i]!.conversationId === convId &&
+            this.conversationMembers[i]!.userId === userId
+          ) {
+            this.conversationMembers.splice(i, 1);
+          }
+        }
+        for (const [k, rs] of Array.from(this.messageReadStates.entries())) {
+          if (rs.conversationId === convId && rs.userId === userId) {
+            this.messageReadStates.delete(k);
+          }
+        }
+
+        const remainingMembers = this.conversationMembers.filter(
+          (cm) => cm.conversationId === convId
+        );
+        if (!conv || conv.type === "direct" || remainingMembers.length === 0) {
+          this.conversations.delete(convId);
+          const candidateMediaIds: string[] = [];
+          for (const [msgId, msg] of Array.from(this.messages.entries())) {
+            if (msg.conversationId === convId) {
+              for (let i = this.messageAttachments.length - 1; i >= 0; i--) {
+                if (this.messageAttachments[i]!.messageId === msgId) {
+                  candidateMediaIds.push(this.messageAttachments[i]!.mediaId);
+                  this.messageAttachments.splice(i, 1);
+                }
+              }
+              this.messages.delete(msgId);
+            }
+          }
+          for (const mediaId of Array.from(new Set(candidateMediaIds))) {
+            this.deleteMediaIfUnreferencedInternal(mediaId);
+          }
+        } else if (!remainingMembers.some((cm) => cm.role === "admin")) {
+          remainingMembers[0]!.role = "admin";
+        }
+      }
+
+      // 3. Anonymize surviving shared attributions
+      for (const t of this.tasks.values()) {
+        if (t.createdBy === userId) t.createdBy = null;
+        if (t.completedBy === userId) t.completedBy = null;
+        t.assigneeIds = t.assigneeIds.filter((id) => id !== userId);
+      }
+      for (const tc of this.comments) {
+        if (tc.authorId === userId) tc.authorId = null;
+      }
+      for (const ev of this.events.values()) {
+        if (ev.createdBy === userId) ev.createdBy = null;
+      }
+      for (const rem of this.reminders.values()) {
+        if (rem.createdBy === userId) rem.createdBy = null;
+      }
+      for (const act of this.activities) {
+        if (act.actorId === userId) act.actorId = null;
+      }
+      for (const msg of this.messages.values()) {
+        if (msg.senderId === userId) msg.senderId = null;
+      }
+      for (const mem of this.memories.values()) {
+        if (mem.createdBy === userId) mem.createdBy = null;
+      }
+      for (const mi of this.mediaItems.values()) {
+        if (mi.uploadedBy === userId) mi.uploadedBy = null;
+      }
+
+      // 4. Delete user notifications, sessions, and profile
+      for (const [nid, n] of Array.from(this.notifications.entries())) {
+        if (n.userId === userId) this.notifications.delete(nid);
+      }
+      for (const [tok, uid] of Array.from(this.sessions.entries())) {
+        if (uid === userId) this.sessions.delete(tok);
+      }
+      this.users.delete(userId);
+
+      let cleanup: CleanupDrainResult = {
+        sweptIntents: 0,
+        claimedCount: 0,
+        deletedCount: 0,
+        failedCount: 0,
+      };
+      try {
+        cleanup = await this.drainStorageCleanup(MEDIA_LIMITS.CLEANUP_BATCH_LIMIT);
+      } catch {
+        cleanup = { sweptIntents: 0, claimedCount: 0, deletedCount: 0, failedCount: 1 };
+      }
+
+      return { deleted: true, cleanup };
+    } finally {
+      this.deletingUsers.delete(userId);
+    }
   }
 
   async updateProfile(userId: string, input: UpdateProfileInput): Promise<Profile> {

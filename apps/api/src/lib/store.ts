@@ -14,6 +14,8 @@ import type {
   CreateReminderInput,
   CreateTaskInput,
   CreateUploadIntentInput,
+  DeleteAccountInput,
+  DeleteAccountResult,
   LoginInput,
   MarkConversationReadInput,
   MediaItem,
@@ -75,6 +77,7 @@ export interface TogetherlyStore {
   authenticate(accessToken: string): Promise<Profile>;
   authenticateUserId(accessToken: string): Promise<string>;
   updateProfile(userId: string, input: UpdateProfileInput): Promise<Profile>;
+  deleteAccount(userId: string, accessToken: string | null, input: DeleteAccountInput): Promise<DeleteAccountResult>;
 
   // Workspaces & Invites
   createWorkspace(userId: string, name: string): Promise<Workspace>;

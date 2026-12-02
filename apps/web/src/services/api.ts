@@ -13,6 +13,8 @@ import type {
   CreateReminderInput,
   CreateTaskInput,
   CreateUploadIntentInput,
+  DeleteAccountInput,
+  DeleteAccountResult,
   InviteCodeResponse,
   LoginInput,
   MarkConversationReadInput,
@@ -316,5 +318,12 @@ export const api = {
   deleteMemory: (memoryId: string) =>
     request<{ deletedMediaCount: number }>(`/memories/${memoryId}`, {
       method: "DELETE",
+    }),
+
+  // Account Deletion
+  deleteAccount: (input: DeleteAccountInput) =>
+    request<DeleteAccountResult>("/account", {
+      method: "DELETE",
+      body: JSON.stringify(input),
     }),
 };
