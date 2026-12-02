@@ -15,6 +15,7 @@ import { handleCalendarRoutes } from "./routes/calendar.js";
 import { handleChatRoutes } from "./routes/chat.js";
 import { handleMediaRoutes } from "./routes/media.js";
 import { handleMemoryRoutes } from "./routes/memories.js";
+import { handleExpenseRoutes } from "./routes/expenses.js";
 import { handleNotificationRoutes } from "./routes/notifications.js";
 import { handleReminderRoutes } from "./routes/reminders.js";
 import { handleTaskRoutes } from "./routes/tasks.js";
@@ -75,6 +76,8 @@ export function createApiHandler(store: TogetherlyStore, options: RouterOptions 
       return cachedUser;
     };
 
+    const requestedWorkspaceId = getHeader(req.headers, "x-workspace-id")?.trim() || null;
+
     const requireWorkspace = async () => {
       if (cachedWorkspace) return cachedWorkspace;
       let userId = cachedUser?.id ?? cachedUserId;
@@ -85,9 +88,22 @@ export function createApiHandler(store: TogetherlyStore, options: RouterOptions 
         userId = await store.authenticateUserId(accessToken);
         cachedUserId = userId;
       }
+
+      if (requestedWorkspaceId) {
+        if (!/^[0-9a-fA-F-]{36}$/.test(requestedWorkspaceId)) {
+          throw new ApiError(400, "INVALID_WORKSPACE_ID", "Invalid space identifier");
+        }
+        const membership = await store.getWorkspaceMembership(userId, requestedWorkspaceId);
+        if (!membership) {
+          throw new ApiError(403, "FORBIDDEN", "You are not a member of this space");
+        }
+        cachedWorkspace = { userId, workspaceId: requestedWorkspaceId };
+        return cachedWorkspace;
+      }
+
       const workspaceId = await store.getCurrentWorkspaceId(userId);
       if (!workspaceId) {
-        throw new ApiError(403, "NO_WORKSPACE", "Create or join a shared workspace first");
+        throw new ApiError(403, "NO_WORKSPACE", "Create or join a shared space first");
       }
       cachedWorkspace = { userId, workspaceId };
       return cachedWorkspace;
@@ -113,6 +129,7 @@ export function createApiHandler(store: TogetherlyStore, options: RouterOptions 
         (await handleChatRoutes(path, method, ctx)) ??
         (await handleMediaRoutes(path, method, ctx)) ??
         (await handleMemoryRoutes(path, method, ctx)) ??
+        (await handleExpenseRoutes(path, method, ctx)) ??
         (await handleAnalyticsRoutes(path, method, ctx));
 
       if (!result) {

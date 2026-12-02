@@ -298,12 +298,13 @@ export function useChatRealtime(conversationId: string | null) {
 export function useConversationListRealtime(activeConversationId: string | null = null) {
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((s) => s.accessToken);
+  const workspaceId = useAuthStore((s) => s.workspace?.id ?? s.activeSpaceId);
   const setListConnected = useChatRealtimeStatus((s) => s.setListConnected);
   const activeConvRef = useRef(activeConversationId);
   activeConvRef.current = activeConversationId;
 
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase || !accessToken) {
+    if (!isSupabaseConfigured || !supabase || !accessToken || !workspaceId) {
       setListConnected(false);
       return;
     }
@@ -315,12 +316,12 @@ export function useConversationListRealtime(activeConversationId: string | null 
     const scheduleListRefresh = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        queryClient.invalidateQueries({ queryKey: ["conversations"] });
+        queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
       }, 200);
     };
 
     const channel = supabase
-      .channel("chat-list")
+      .channel(`chat-list-${workspaceId}`)
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
@@ -334,7 +335,12 @@ export function useConversationListRealtime(activeConversationId: string | null 
       )
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "conversations" },
+        {
+          event: "*",
+          schema: "public",
+          table: "conversations",
+          filter: `workspace_id=eq.${workspaceId}`,
+        },
         scheduleListRefresh
       )
       .on(
@@ -347,7 +353,7 @@ export function useConversationListRealtime(activeConversationId: string | null 
           setListConnected(true);
           if (wasDisconnected) {
             wasDisconnected = false;
-            queryClient.invalidateQueries({ queryKey: ["conversations"] });
+            queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
           }
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
           wasDisconnected = true;
@@ -360,5 +366,5 @@ export function useConversationListRealtime(activeConversationId: string | null 
       setListConnected(false);
       supabase?.removeChannel(channel);
     };
-  }, [accessToken, queryClient, setListConnected]);
+  }, [accessToken, workspaceId, queryClient, setListConnected]);
 }

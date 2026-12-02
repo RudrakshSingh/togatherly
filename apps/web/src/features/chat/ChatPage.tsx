@@ -8,6 +8,7 @@ import {
   useChatRealtimeStatus,
   useConversationListRealtime,
 } from "../../hooks/useChatRealtime";
+import { useAuthStore } from "../../stores/auth-store";
 import { useToastStore } from "../../components/ui/ToastProvider";
 import { PageTransition } from "../../components/ui/MotionPrimitives";
 import { ConversationList } from "./ConversationList";
@@ -37,13 +38,17 @@ export function ChatPage() {
     };
   }, []);
 
+  const { workspace } = useAuthStore();
+  const spaceId = workspace?.id ?? null;
+
   useConversationListRealtime(conversationId ?? null);
   useChatRealtime(conversationId ?? null);
   const isListConnected = useChatRealtimeStatus((s) => s.isListConnected);
 
   const conversationsQuery = useQuery({
-    queryKey: ["conversations"],
+    queryKey: ["conversations", spaceId],
     queryFn: () => api.listConversations(),
+    enabled: Boolean(spaceId),
     staleTime: 20_000,
     refetchInterval: isListConnected ? false : 20_000,
   });
@@ -54,7 +59,7 @@ export function ChatPage() {
   const directMutation = useMutation({
     mutationFn: () => api.getOrCreateDirectConversation(),
     onSuccess: ({ conversation }) => {
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      queryClient.invalidateQueries({ queryKey: ["conversations", spaceId] });
       navigate(`/chat/${conversation.id}`);
     },
     onError: (err) => {

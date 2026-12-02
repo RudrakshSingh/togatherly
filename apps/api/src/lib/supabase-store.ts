@@ -19,6 +19,7 @@ import type {
   CreateReminderInput,
   CreateTaskInput,
   CreateUploadIntentInput,
+  CreateWorkspaceInput,
   DeleteAccountInput,
   DeleteAccountResult,
   LoginInput,
@@ -46,10 +47,12 @@ import type {
   UpdateProfileInput,
   UpdateReminderInput,
   UpdateTaskInput,
+  UpdateWorkspaceInput,
   UploadIntentResponse,
   WeeklyAnalytics,
   Workspace,
   WorkspaceMember,
+  WorkspaceSummary,
 } from "@togetherly/types";
 import { CHAT_LIMITS, MEDIA_LIMITS } from "@togetherly/config";
 import { ApiError } from "./http.js";
@@ -78,6 +81,10 @@ interface ProfileRow {
 interface WorkspaceRow {
   id: string;
   name: string;
+  description?: string | null;
+  avatar_url?: string | null;
+  theme?: string | null;
+  status?: "pending_setup" | "active";
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -191,6 +198,10 @@ function mapWorkspace(row: WorkspaceRow): Workspace {
   return {
     id: row.id,
     name: row.name,
+    ...(row.description !== undefined ? { description: row.description } : {}),
+    ...(row.avatar_url !== undefined ? { avatarUrl: row.avatar_url } : {}),
+    ...(row.theme !== undefined ? { theme: row.theme } : {}),
+    ...(row.status !== undefined ? { status: row.status } : {}),
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -528,9 +539,62 @@ export class SupabaseStore implements TogetherlyStore {
     }
   }
 
-  async createWorkspace(userId: string, name: string): Promise<Workspace> {
+  async listUserWorkspaces(userId: string): Promise<WorkspaceSummary[]> {
+    const { data: myMemberships, error: memErr } = await this.admin
+      .from("workspace_members")
+      .select("workspace_id, role, joined_at")
+      .eq("user_id", userId)
+      .order("joined_at", { ascending: true });
+
+    if (memErr) throw new ApiError(500, "DB_ERROR", memErr.message);
+    const rows = (myMemberships ?? []) as Array<{
+      workspace_id: string;
+      role: "owner" | "partner";
+      joined_at: string;
+    }>;
+    if (rows.length === 0) return [];
+
+    const wsIds = rows.map((r) => r.workspace_id);
+    const [{ data: wsRows, error: wsErr }, { data: allMemRows, error: allMemErr }] =
+      await Promise.all([
+        this.admin.from("workspaces").select("*").in("id", wsIds),
+        this.admin.from("workspace_members").select("workspace_id").in("workspace_id", wsIds),
+      ]);
+
+    if (wsErr) throw new ApiError(500, "DB_ERROR", wsErr.message);
+    if (allMemErr) throw new ApiError(500, "DB_ERROR", allMemErr.message);
+
+    const wsById = new Map<string, Workspace>();
+    for (const w of (wsRows ?? []) as WorkspaceRow[]) {
+      wsById.set(w.id, mapWorkspace(w));
+    }
+    const countByWs = new Map<string, number>();
+    for (const m of (allMemRows ?? []) as Array<{ workspace_id: string }>) {
+      countByWs.set(m.workspace_id, (countByWs.get(m.workspace_id) ?? 0) + 1);
+    }
+
+    return rows
+      .map((r) => {
+        const ws = wsById.get(r.workspace_id);
+        if (!ws) return null;
+        return {
+          workspace: ws,
+          role: r.role,
+          memberCount: countByWs.get(r.workspace_id) ?? 1,
+        } satisfies WorkspaceSummary;
+      })
+      .filter((s): s is WorkspaceSummary => s !== null);
+  }
+
+  async createWorkspace(
+    userId: string,
+    input: string | CreateWorkspaceInput
+  ): Promise<Workspace> {
+    const normalized: CreateWorkspaceInput =
+      typeof input === "string" ? { name: input } : input;
+
     const { data, error } = await this.admin.rpc("create_workspace_with_owner", {
-      p_name: name,
+      p_name: normalized.name,
       p_user_id: userId,
     });
 
@@ -540,6 +604,23 @@ export class SupabaseStore implements TogetherlyStore {
       const status = msg.toLowerCase().includes("already") ? 409 : 400;
       throw new ApiError(status, "WORKSPACE_CREATE_FAILED", msg);
     }
+
+    const extraPatch: Record<string, unknown> = {};
+    if (normalized.description !== undefined) extraPatch.description = normalized.description;
+    if (normalized.avatarUrl !== undefined) extraPatch.avatar_url = normalized.avatarUrl;
+    if (normalized.theme !== undefined) extraPatch.theme = normalized.theme;
+
+    if (Object.keys(extraPatch).length > 0) {
+      const { data: updated } = await this.admin
+        .from("workspaces")
+        .update(extraPatch)
+        .eq("id", row.id)
+        .select("*")
+        .single();
+      if (updated) {
+        return mapWorkspace(updated as WorkspaceRow);
+      }
+    }
     return mapWorkspace(row);
   }
 
@@ -548,6 +629,8 @@ export class SupabaseStore implements TogetherlyStore {
       .from("workspace_members")
       .select("workspace_id")
       .eq("user_id", userId)
+      .order("joined_at", { ascending: true })
+      .limit(1)
       .maybeSingle();
 
     if (memErr) {
@@ -556,25 +639,234 @@ export class SupabaseStore implements TogetherlyStore {
     return membership ? (membership as { workspace_id: string }).workspace_id : null;
   }
 
-  async getCurrentWorkspace(
-    userId: string
-  ): Promise<{ workspace: Workspace; members: WorkspaceMember[] } | null> {
-    const wsId = await this.getCurrentWorkspaceId(userId);
-    if (!wsId) return null;
+  async getWorkspaceById(
+    userId: string,
+    workspaceId: string
+  ): Promise<{ workspace: Workspace; members: WorkspaceMember[] }> {
+    const membership = await this.getWorkspaceMembership(userId, workspaceId);
+    if (!membership) {
+      throw new ApiError(403, "FORBIDDEN", "You are not a member of this space");
+    }
 
     const [{ data: ws, error: wsErr }, members] = await Promise.all([
-      this.admin.from("workspaces").select("*").eq("id", wsId).single(),
-      this.getWorkspaceMembers(wsId),
+      this.admin.from("workspaces").select("*").eq("id", workspaceId).single(),
+      this.getWorkspaceMembers(workspaceId),
     ]);
 
     if (wsErr || !ws) {
-      throw new ApiError(404, "WORKSPACE_NOT_FOUND", "Workspace not found");
+      throw new ApiError(404, "WORKSPACE_NOT_FOUND", "Space not found");
     }
 
     return {
       workspace: mapWorkspace(ws as WorkspaceRow),
       members,
     };
+  }
+
+  async getCurrentWorkspace(
+    userId: string
+  ): Promise<{ workspace: Workspace; members: WorkspaceMember[] } | null> {
+    const wsId = await this.getCurrentWorkspaceId(userId);
+    if (!wsId) return null;
+    return this.getWorkspaceById(userId, wsId);
+  }
+
+  async updateWorkspace(
+    workspaceId: string,
+    userId: string,
+    input: UpdateWorkspaceInput
+  ): Promise<Workspace> {
+    const membership = await this.getWorkspaceMembership(userId, workspaceId);
+    if (!membership) throw new ApiError(403, "FORBIDDEN", "You are not a member of this space");
+    if (membership.role !== "owner") {
+      throw new ApiError(403, "FORBIDDEN", "Only a space owner can update space settings");
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (input.name !== undefined) patch.name = input.name.trim();
+    if (input.description !== undefined) patch.description = input.description ?? null;
+    if (input.avatarUrl !== undefined) patch.avatar_url = input.avatarUrl ?? null;
+    if (input.theme !== undefined) patch.theme = input.theme;
+
+    const { data, error } = await this.admin
+      .from("workspaces")
+      .update(patch)
+      .eq("id", workspaceId)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      throw new ApiError(400, "WORKSPACE_UPDATE_FAILED", error?.message ?? "Failed to update space");
+    }
+    return mapWorkspace(data as WorkspaceRow);
+  }
+
+  async deleteWorkspace(workspaceId: string, userId: string): Promise<void> {
+    const membership = await this.getWorkspaceMembership(userId, workspaceId);
+    if (!membership) throw new ApiError(403, "FORBIDDEN", "You are not a member of this space");
+    if (membership.role !== "owner") {
+      throw new ApiError(403, "FORBIDDEN", "Only a space owner can delete this space");
+    }
+
+    const { error } = await this.admin.from("workspaces").delete().eq("id", workspaceId);
+    if (error) {
+      throw new ApiError(500, "DB_ERROR", error.message);
+    }
+    void this.drainStorageCleanup(MEDIA_LIMITS.CLEANUP_BATCH_LIMIT).catch(() => undefined);
+  }
+
+  async leaveWorkspace(workspaceId: string, userId: string): Promise<void> {
+    const members = await this.getWorkspaceMembers(workspaceId);
+    const self = members.find((m) => m.userId === userId);
+    if (!self) throw new ApiError(403, "FORBIDDEN", "You are not a member of this space");
+
+    const remaining = members.filter((m) => m.userId !== userId);
+    if (remaining.length === 0) {
+      throw new ApiError(
+        409,
+        "LAST_MEMBER_CANNOT_LEAVE",
+        "You are the last member. Delete the space instead of leaving."
+      );
+    }
+
+    const otherOwners = remaining.filter((m) => m.role === "owner");
+    if (self.role === "owner" && otherOwners.length === 0) {
+      throw new ApiError(
+        409,
+        "OWNER_TRANSFER_REQUIRED",
+        "Transfer ownership to another member before leaving this space"
+      );
+    }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { error: delErr } = await this.admin
+        .from("workspace_members")
+        .delete()
+        .eq("workspace_id", workspaceId)
+        .eq("user_id", userId);
+      if (!delErr) break;
+      const isLockConflict =
+        delErr.code === "55P03" || delErr.message.toLowerCase().includes("concurrent");
+      if (isLockConflict && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+        continue;
+      }
+      if (isLockConflict) {
+        throw new ApiError(
+          409,
+          "CONCURRENT_MODIFICATION",
+          "Another membership update is in progress. Please try again."
+        );
+      }
+      throw new ApiError(500, "DB_ERROR", delErr.message);
+    }
+
+    // Also remove user from any conversations belonging to this space
+    const { data: spaceConvs } = await this.admin
+      .from("conversations")
+      .select("id")
+      .eq("workspace_id", workspaceId);
+    const spaceConvIds = ((spaceConvs ?? []) as Array<{ id: string }>).map((c) => c.id);
+    if (spaceConvIds.length > 0) {
+      await this.admin
+        .from("conversation_members")
+        .delete()
+        .in("conversation_id", spaceConvIds)
+        .eq("user_id", userId);
+    }
+  }
+
+  async removeWorkspaceMember(
+    workspaceId: string,
+    actorId: string,
+    targetUserId: string
+  ): Promise<void> {
+    if (actorId === targetUserId) {
+      throw new ApiError(400, "INVALID_OPERATION", "Use leave space to remove yourself");
+    }
+    const members = await this.getWorkspaceMembers(workspaceId);
+    const actor = members.find((m) => m.userId === actorId);
+    if (!actor || actor.role !== "owner") {
+      throw new ApiError(403, "FORBIDDEN", "Only a space owner can remove members");
+    }
+    const target = members.find((m) => m.userId === targetUserId);
+    if (!target) {
+      throw new ApiError(404, "MEMBER_NOT_FOUND", "Member not found in this space");
+    }
+    if (target.role === "owner") {
+      throw new ApiError(403, "FORBIDDEN", "Cannot remove another space owner");
+    }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { error } = await this.admin
+        .from("workspace_members")
+        .delete()
+        .eq("workspace_id", workspaceId)
+        .eq("user_id", targetUserId);
+      if (!error) break;
+      const isLockConflict =
+        error.code === "55P03" || error.message.toLowerCase().includes("concurrent");
+      if (isLockConflict && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+        continue;
+      }
+      if (isLockConflict) {
+        throw new ApiError(
+          409,
+          "CONCURRENT_MODIFICATION",
+          "Another membership update is in progress. Please try again."
+        );
+      }
+      throw new ApiError(500, "DB_ERROR", error.message);
+    }
+
+    const { data: spaceConvs } = await this.admin
+      .from("conversations")
+      .select("id")
+      .eq("workspace_id", workspaceId);
+    const spaceConvIds = ((spaceConvs ?? []) as Array<{ id: string }>).map((c) => c.id);
+    if (spaceConvIds.length > 0) {
+      await this.admin
+        .from("conversation_members")
+        .delete()
+        .in("conversation_id", spaceConvIds)
+        .eq("user_id", targetUserId);
+    }
+  }
+
+  async transferWorkspaceOwnership(
+    workspaceId: string,
+    actorId: string,
+    targetUserId: string
+  ): Promise<WorkspaceMember[]> {
+    if (actorId === targetUserId) {
+      throw new ApiError(400, "INVALID_OPERATION", "You are already the owner");
+    }
+    const members = await this.getWorkspaceMembers(workspaceId);
+    const actor = members.find((m) => m.userId === actorId);
+    if (!actor || actor.role !== "owner") {
+      throw new ApiError(403, "FORBIDDEN", "Only a space owner can transfer ownership");
+    }
+    const target = members.find((m) => m.userId === targetUserId);
+    if (!target) {
+      throw new ApiError(404, "MEMBER_NOT_FOUND", "Target user is not a member of this space");
+    }
+
+    const { error: promoteErr } = await this.admin
+      .from("workspace_members")
+      .update({ role: "owner" })
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", targetUserId);
+    if (promoteErr) throw new ApiError(500, "DB_ERROR", promoteErr.message);
+
+    const { error: demoteErr } = await this.admin
+      .from("workspace_members")
+      .update({ role: "partner" })
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", actorId);
+    if (demoteErr) throw new ApiError(500, "DB_ERROR", demoteErr.message);
+
+    return this.getWorkspaceMembers(workspaceId);
   }
 
   async getWorkspaceMembership(userId: string, workspaceId: string): Promise<WorkspaceMember | null> {
@@ -650,7 +942,13 @@ export class SupabaseStore implements TogetherlyStore {
       if (lower.includes("already been used")) {
         throw new ApiError(409, "INVITE_USED", msg);
       }
-      if (lower.includes("2 members") || lower.includes("already belong")) {
+      if (
+        lower.includes("full") ||
+        lower.includes("8 members") ||
+        lower.includes("2 members") ||
+        lower.includes("already belong") ||
+        lower.includes("already a member")
+      ) {
         throw new ApiError(409, "WORKSPACE_FULL", msg);
       }
       throw new ApiError(400, "INVALID_INVITE_CODE", msg);
@@ -1882,7 +2180,8 @@ export class SupabaseStore implements TogetherlyStore {
 
   private async requireSupabaseConversationMembership(
     conversationId: string,
-    userId: string
+    userId: string,
+    workspaceId?: string
   ): Promise<{ conv: ConversationRow; member: ConversationMemberRow }> {
     const [convRes, memRes] = await Promise.all([
       this.admin.from("conversations").select("*").eq("id", conversationId).maybeSingle(),
@@ -1899,13 +2198,18 @@ export class SupabaseStore implements TogetherlyStore {
       throw new ApiError(404, "CONVERSATION_NOT_FOUND", "Conversation not found");
     }
 
+    const conv = convRes.data as ConversationRow;
+    if (workspaceId && conv.workspace_id && conv.workspace_id !== workspaceId) {
+      throw new ApiError(404, "CONVERSATION_NOT_FOUND", "Conversation not found in active space");
+    }
+
     if (memRes.error) throw new ApiError(500, "DB_ERROR", memRes.error.message);
     if (!memRes.data) {
       throw new ApiError(403, "FORBIDDEN", "You are not a member of this conversation");
     }
 
     return {
-      conv: convRes.data as ConversationRow,
+      conv,
       member: memRes.data as ConversationMemberRow,
     };
   }
@@ -2097,7 +2401,7 @@ export class SupabaseStore implements TogetherlyStore {
       }));
   }
 
-  async listConversations(userId: string): Promise<ConversationSummary[]> {
+  async listConversations(userId: string, workspaceId?: string): Promise<ConversationSummary[]> {
     const { data: memberships, error: memErr } = await this.admin
       .from("conversation_members")
       .select("conversation_id")
@@ -2109,10 +2413,16 @@ export class SupabaseStore implements TogetherlyStore {
     );
     if (convIds.length === 0) return [];
 
-    const { data: convRows, error: convErr } = await this.admin
+    let convQuery = this.admin
       .from("conversations")
       .select("*")
-      .in("id", convIds)
+      .in("id", convIds);
+
+    if (workspaceId) {
+      convQuery = convQuery.eq("workspace_id", workspaceId);
+    }
+
+    const { data: convRows, error: convErr } = await convQuery
       .order("last_message_at", { ascending: false })
       .order("created_at", { ascending: false });
 
@@ -2194,7 +2504,8 @@ export class SupabaseStore implements TogetherlyStore {
 
   async createGroupConversation(
     userId: string,
-    input: CreateGroupConversationInput
+    input: CreateGroupConversationInput,
+    workspaceId?: string
   ): Promise<ConversationSummary> {
     await this.getProfileById(userId);
     const invitees = await this.resolveSupabaseInvitees(
@@ -2202,6 +2513,27 @@ export class SupabaseStore implements TogetherlyStore {
       input.memberEmails,
       new Set([userId])
     );
+
+    if (workspaceId && invitees.length > 0) {
+      const { data: wsMembers } = await this.admin
+        .from("workspace_members")
+        .select("user_id")
+        .eq("workspace_id", workspaceId)
+        .in(
+          "user_id",
+          invitees.map((p) => p.id)
+        );
+      const allowedSet = new Set(
+        ((wsMembers ?? []) as Array<{ user_id: string }>).map((m) => m.user_id)
+      );
+      if (invitees.some((p) => !allowedSet.has(p.id))) {
+        throw new ApiError(
+          403,
+          "CROSS_SPACE_MEMBER_REJECTED",
+          "All group conversation members must belong to the active space"
+        );
+      }
+    }
 
     if (1 + invitees.length > CHAT_LIMITS.MAX_GROUP_MEMBERS) {
       throw new ApiError(
@@ -2215,7 +2547,7 @@ export class SupabaseStore implements TogetherlyStore {
       .from("conversations")
       .insert({
         type: "group",
-        workspace_id: null,
+        workspace_id: workspaceId ?? null,
         name: input.name.trim(),
         created_by: userId,
       })
@@ -2249,9 +2581,10 @@ export class SupabaseStore implements TogetherlyStore {
 
   async getConversationById(
     conversationId: string,
-    userId: string
+    userId: string,
+    workspaceId?: string
   ): Promise<{ conversation: ConversationSummary; readStates: MessageReadState[] }> {
-    const { conv } = await this.requireSupabaseConversationMembership(conversationId, userId);
+    const { conv } = await this.requireSupabaseConversationMembership(conversationId, userId, workspaceId);
     const [summaries, readStates] = await Promise.all([
       this.hydrateConversationSummaries([conv], userId),
       this.collectVisibleReadStates(conversationId, userId),
@@ -2264,9 +2597,14 @@ export class SupabaseStore implements TogetherlyStore {
   async updateConversation(
     conversationId: string,
     userId: string,
-    input: UpdateConversationInput
+    input: UpdateConversationInput,
+    workspaceId?: string
   ): Promise<ConversationSummary> {
-    const { conv, member } = await this.requireSupabaseConversationMembership(conversationId, userId);
+    const { conv, member } = await this.requireSupabaseConversationMembership(
+      conversationId,
+      userId,
+      workspaceId
+    );
     if (conv.type !== "group") {
       throw new ApiError(400, "INVALID_OPERATION", "Direct conversations cannot be renamed");
     }
@@ -2292,9 +2630,14 @@ export class SupabaseStore implements TogetherlyStore {
   async addConversationMember(
     conversationId: string,
     userId: string,
-    input: AddConversationMemberInput
+    input: AddConversationMemberInput,
+    workspaceId?: string
   ): Promise<ConversationSummary> {
-    const { conv, member } = await this.requireSupabaseConversationMembership(conversationId, userId);
+    const { conv, member } = await this.requireSupabaseConversationMembership(
+      conversationId,
+      userId,
+      workspaceId
+    );
     if (conv.type !== "group") {
       throw new ApiError(400, "INVALID_OPERATION", "Members cannot be added to a direct conversation");
     }
@@ -2322,6 +2665,16 @@ export class SupabaseStore implements TogetherlyStore {
       input.email ? [input.email] : [],
       new Set<string>()
     );
+    if (conv.workspace_id && target) {
+      const targetWsMem = await this.getWorkspaceMembership(target.id, conv.workspace_id);
+      if (!targetWsMem) {
+        throw new ApiError(
+          403,
+          "CROSS_SPACE_MEMBER_REJECTED",
+          "User must be a member of this space before joining its conversations"
+        );
+      }
+    }
     if (!target) {
       throw new ApiError(400, "INVITE_REJECTED", "Unable to resolve invited user");
     }
@@ -2351,9 +2704,14 @@ export class SupabaseStore implements TogetherlyStore {
     conversationId: string,
     userId: string,
     targetUserId: string,
-    role: ConversationRole
+    role: ConversationRole,
+    workspaceId?: string
   ): Promise<ConversationSummary> {
-    const { conv, member } = await this.requireSupabaseConversationMembership(conversationId, userId);
+    const { conv, member } = await this.requireSupabaseConversationMembership(
+      conversationId,
+      userId,
+      workspaceId
+    );
     if (conv.type !== "group") {
       throw new ApiError(400, "INVALID_OPERATION", "Direct conversation roles cannot be changed");
     }
@@ -2394,9 +2752,14 @@ export class SupabaseStore implements TogetherlyStore {
   async removeConversationMember(
     conversationId: string,
     userId: string,
-    targetUserId: string
+    targetUserId: string,
+    workspaceId?: string
   ): Promise<{ deletedConversation: boolean; conversation: ConversationSummary | null }> {
-    const { conv, member } = await this.requireSupabaseConversationMembership(conversationId, userId);
+    const { conv, member } = await this.requireSupabaseConversationMembership(
+      conversationId,
+      userId,
+      workspaceId
+    );
     if (conv.type !== "group") {
       throw new ApiError(400, "INVALID_OPERATION", "Members cannot leave or be removed from a direct conversation");
     }
@@ -2459,9 +2822,10 @@ export class SupabaseStore implements TogetherlyStore {
   async listMessages(
     conversationId: string,
     userId: string,
-    options: { limit?: number; before?: string } = {}
+    options: { limit?: number; before?: string } = {},
+    workspaceId?: string
   ): Promise<MessagePageResponse> {
-    await this.requireSupabaseConversationMembership(conversationId, userId);
+    await this.requireSupabaseConversationMembership(conversationId, userId, workspaceId);
 
     const limit = Math.min(
       CHAT_LIMITS.MAX_MESSAGE_PAGE_SIZE,
@@ -2518,9 +2882,14 @@ export class SupabaseStore implements TogetherlyStore {
   async sendMessage(
     conversationId: string,
     userId: string,
-    input: SendMessageInput
+    input: SendMessageInput,
+    workspaceId?: string
   ): Promise<ChatMessage> {
-    const { conv } = await this.requireSupabaseConversationMembership(conversationId, userId);
+    const { conv } = await this.requireSupabaseConversationMembership(
+      conversationId,
+      userId,
+      workspaceId
+    );
 
     if (input.replyToId) {
       const { data: replyRow, error: replyErr } = await this.admin
@@ -2615,8 +2984,13 @@ export class SupabaseStore implements TogetherlyStore {
     return hydrated;
   }
 
-  async deleteMessage(conversationId: string, userId: string, messageId: string): Promise<ChatMessage> {
-    await this.requireSupabaseConversationMembership(conversationId, userId);
+  async deleteMessage(
+    conversationId: string,
+    userId: string,
+    messageId: string,
+    workspaceId?: string
+  ): Promise<ChatMessage> {
+    await this.requireSupabaseConversationMembership(conversationId, userId, workspaceId);
 
     const { data: existing, error: fetchErr } = await this.admin
       .from("messages")
@@ -2672,9 +3046,14 @@ export class SupabaseStore implements TogetherlyStore {
   async markConversationRead(
     conversationId: string,
     userId: string,
-    input: MarkConversationReadInput
+    input: MarkConversationReadInput,
+    workspaceId?: string
   ): Promise<{ readState: MessageReadState; unreadCount: number }> {
-    const { member } = await this.requireSupabaseConversationMembership(conversationId, userId);
+    const { member } = await this.requireSupabaseConversationMembership(
+      conversationId,
+      userId,
+      workspaceId
+    );
 
     const targetQuery = input.lastReadMessageId
       ? this.admin
@@ -2901,7 +3280,8 @@ export class SupabaseStore implements TogetherlyStore {
 
   async createUploadIntent(
     userId: string,
-    input: CreateUploadIntentInput
+    input: CreateUploadIntentInput,
+    activeWorkspaceId?: string
   ): Promise<UploadIntentResponse> {
     validateKindMimeAndSize(input.kind, input.mimeType, input.fileSizeBytes);
     sanitizeFileName(input.fileName);
@@ -2911,11 +3291,11 @@ export class SupabaseStore implements TogetherlyStore {
     let taskId: string | null = null;
 
     if (input.scope === "workspace") {
-      const ws = await this.getCurrentWorkspace(userId);
-      if (!ws) {
-        throw new ApiError(403, "NO_WORKSPACE", "Create or join a shared workspace first");
+      const resolvedWsId = activeWorkspaceId ?? (await this.getCurrentWorkspaceId(userId));
+      if (!resolvedWsId) {
+        throw new ApiError(403, "NO_WORKSPACE", "Create or join a shared space first");
       }
-      workspaceId = ws.workspace.id;
+      workspaceId = resolvedWsId;
       if (input.taskId) {
         const { data: taskRow } = await this.admin
           .from("tasks")
@@ -3240,7 +3620,8 @@ export class SupabaseStore implements TogetherlyStore {
 
   async createSignedReadUrls(
     userId: string,
-    mediaIds: string[]
+    mediaIds: string[],
+    activeWorkspaceId?: string
   ): Promise<{ urls: SignedMediaUrl[] }> {
     const uniqueIds = Array.from(new Set(mediaIds));
     const { data: rows, error } = await this.admin
@@ -3262,6 +3643,9 @@ export class SupabaseStore implements TogetherlyStore {
     }
 
     for (const mi of mediaList) {
+      if (activeWorkspaceId && mi.workspace_id && mi.workspace_id !== activeWorkspaceId) {
+        throw new ApiError(403, "FORBIDDEN", "You do not have access to this media item in the active space");
+      }
       const allowed = await this.canAccessSupabaseMedia(userId, mi);
       if (!allowed) {
         throw new ApiError(403, "FORBIDDEN", "You do not have access to this media item");

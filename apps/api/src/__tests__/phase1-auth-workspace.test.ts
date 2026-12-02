@@ -7,7 +7,7 @@ async function invoke(
   handler: ReturnType<typeof createApiHandler>,
   method: string,
   path: string,
-  options: { token?: string; body?: unknown; ip?: string } = {}
+  options: { token?: string; body?: unknown; ip?: string; headers?: Record<string, string> } = {}
 ) {
   return handler({
     method,
@@ -15,6 +15,7 @@ async function invoke(
     query: {},
     headers: {
       ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+      ...(options.headers ?? {}),
     },
     body: options.body,
     clientIp: options.ip ?? "127.0.0.1",
@@ -79,15 +80,18 @@ describe("Phase 1: Auth, Workspace, Invites & Security", () => {
     expect(wsRes.status).toBe(201);
     const wsId = (wsRes.body as { workspace: { id: string } }).workspace.id;
 
-    // Duplicate workspace creation by same user blocked
-    const dupWs = await invoke(api, "POST", "/workspaces", {
+    // Multi-space creation by same user succeeds
+    const secondWs = await invoke(api, "POST", "/workspaces", {
       token: t1,
       body: { name: "Second Space" },
     });
-    expect(dupWs.status).toBe(409);
+    expect(secondWs.status).toBe(201);
 
-    // Generate 6-digit invite code
-    const invRes = await invoke(api, "POST", "/workspaces/invite-codes", { token: t1 });
+    // Generate 6-digit invite code for the first space
+    const invRes = await invoke(api, "POST", "/workspaces/invite-codes", {
+      token: t1,
+      headers: { "x-workspace-id": wsId },
+    });
     expect(invRes.status).toBe(201);
     const { code } = invRes.body as { code: string; expiresAt: string };
     expect(code).toMatch(/^\d{6}$/);
@@ -114,9 +118,12 @@ describe("Phase 1: Auth, Workspace, Invites & Security", () => {
     });
     expect(reuseRes.status).toBe(409);
 
-    // Two-member limit enforcement: generating new invite when full fails
-    const fullInviteRes = await invoke(api, "POST", "/workspaces/invite-codes", { token: t1 });
-    expect(fullInviteRes.status).toBe(409);
+    // 8-member limit: generating new invite at 2/8 succeeds
+    const thirdInviteRes = await invoke(api, "POST", "/workspaces/invite-codes", {
+      token: t1,
+      headers: { "x-workspace-id": wsId },
+    });
+    expect(thirdInviteRes.status).toBe(201);
 
     // Cross-workspace unauthorized access denied (User 3 cannot inspect User 1/2's members)
     const crossAccess = await invoke(api, "GET", `/workspaces/${wsId}/members`, { token: t3 });

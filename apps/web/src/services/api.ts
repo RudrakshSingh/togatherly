@@ -13,6 +13,7 @@ import type {
   CreateReminderInput,
   CreateTaskInput,
   CreateUploadIntentInput,
+  CreateWorkspaceInput,
   DeleteAccountInput,
   DeleteAccountResult,
   InviteCodeResponse,
@@ -39,10 +40,12 @@ import type {
   UpdateProfileInput,
   UpdateReminderInput,
   UpdateTaskInput,
+  UpdateWorkspaceInput,
   UploadIntentResponse,
   WeeklyAnalytics,
   Workspace,
   WorkspaceMember,
+  WorkspaceSummary,
 } from "@togetherly/types";
 import { useAuthStore } from "../stores/auth-store";
 
@@ -60,13 +63,17 @@ export class ApiClientError extends Error {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = useAuthStore.getState().accessToken;
+  const { accessToken: token, activeSpaceId, workspace } = useAuthStore.getState();
+  const spaceId = activeSpaceId ?? workspace?.id ?? null;
   const headers = new Headers(init.headers);
   if (!headers.has("Content-Type") && init.body !== undefined) {
     headers.set("Content-Type", "application/json");
   }
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (spaceId && !headers.has("X-Workspace-Id")) {
+    headers.set("X-Workspace-Id", spaceId);
   }
 
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
@@ -107,18 +114,46 @@ export const api = {
     request<AuthPayload>("/auth/login", { method: "POST", body: JSON.stringify(input) }),
   logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
   me: () =>
-    request<{ user: Profile; workspace: Workspace | null; members: WorkspaceMember[] }>("/auth/me"),
+    request<{
+      user: Profile;
+      workspace: Workspace | null;
+      members: WorkspaceMember[];
+      spaces?: WorkspaceSummary[];
+    }>("/auth/me"),
   updateProfile: (input: UpdateProfileInput) =>
     request<{ user: Profile }>("/auth/profile", { method: "PATCH", body: JSON.stringify(input) }),
 
-  // Workspaces
-  createWorkspace: (name: string) =>
+  // Workspaces / Multi-Space
+  listSpaces: () => request<{ spaces: WorkspaceSummary[] }>("/workspaces"),
+  createWorkspace: (input: string | CreateWorkspaceInput) =>
     request<{ workspace: Workspace; members: WorkspaceMember[] }>("/workspaces", {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(typeof input === "string" ? { name: input } : input),
     }),
   getCurrentWorkspace: () =>
     request<{ workspace: Workspace | null; members: WorkspaceMember[] }>("/workspaces/current"),
+  updateCurrentSpace: (input: UpdateWorkspaceInput) =>
+    request<{ workspace: Workspace }>("/workspaces/current", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  deleteCurrentSpace: () =>
+    request<{ deleted: boolean }>("/workspaces/current", {
+      method: "DELETE",
+    }),
+  leaveCurrentSpace: () =>
+    request<{ left: boolean }>("/workspaces/current/leave", {
+      method: "POST",
+    }),
+  removeSpaceMember: (userId: string) =>
+    request<{ removed: boolean }>(`/workspaces/current/members/${userId}`, {
+      method: "DELETE",
+    }),
+  transferSpaceOwnership: (targetUserId: string) =>
+    request<{ members: WorkspaceMember[] }>("/workspaces/current/transfer-ownership", {
+      method: "POST",
+      body: JSON.stringify({ targetUserId }),
+    }),
   generateInviteCode: () =>
     request<InviteCodeResponse>("/workspaces/invite-codes", { method: "POST" }),
   joinWorkspace: (code: string) =>

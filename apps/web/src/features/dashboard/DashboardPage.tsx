@@ -15,6 +15,7 @@ import {
   BellPlus,
   Users,
 } from "lucide-react";
+import { WORKSPACE_LIMITS } from "@togetherly/config";
 import type { Task } from "@togetherly/types";
 import { api } from "../../services/api";
 import { useAuthStore } from "../../stores/auth-store";
@@ -238,7 +239,9 @@ export function DashboardPage() {
             </span>
             <div className="min-w-0">
               <p className="text-xs font-semibold text-ink truncate">Workspace</p>
-              <p className="text-[10px] text-ink-muted truncate">{members.length}/2 joined</p>
+              <p className="text-[10px] text-ink-muted truncate">
+                {members.length}/{WORKSPACE_LIMITS.MAX_MEMBERS} joined
+              </p>
             </div>
           </button>
         </div>

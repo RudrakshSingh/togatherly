@@ -260,6 +260,15 @@ describe("Phase 5: Chat & Conversations", () => {
       "Autumn Getaway"
     );
 
+    // Friend joins the same space first (multi-space isolation requires space membership)
+    const friendInv = await invoke(api, "POST", "/workspaces/invite-codes", {
+      token: u1.accessToken,
+    });
+    await invoke(api, "POST", "/workspaces/join", {
+      token: friend.accessToken,
+      body: { code: (friendInv.body as { code: string }).code },
+    });
+
     // Admin adds friend by email
     const addRes = await invoke(api, "POST", `/conversations/${group.id}/members`, {
       token: u1.accessToken,
@@ -291,7 +300,11 @@ describe("Phase 5: Chat & Conversations", () => {
       (removeRes.body as { conversation: ConversationSummary | null }).conversation?.members
     ).toHaveLength(2);
 
-    // Outsider cannot see the group
+    // Outsider (with own space) cannot see the group
+    await invoke(api, "POST", "/workspaces", {
+      token: outsider.accessToken,
+      body: { name: "Outsider Space" },
+    });
     const outsiderList = await invoke(api, "GET", "/conversations", {
       token: outsider.accessToken,
     });

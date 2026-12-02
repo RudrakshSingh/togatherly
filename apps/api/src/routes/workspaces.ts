@@ -1,4 +1,9 @@
-import { createWorkspaceSchema, joinWorkspaceSchema } from "@togetherly/types";
+import {
+  createWorkspaceSchema,
+  joinWorkspaceSchema,
+  transferWorkspaceOwnershipSchema,
+  updateWorkspaceSchema,
+} from "@togetherly/types";
 import { WORKSPACE_LIMITS } from "@togetherly/config";
 import { ApiError, parseBody } from "../lib/http.js";
 import {
@@ -14,21 +19,69 @@ export async function handleWorkspaceRoutes(
   ctx: RouteContext,
   joinRateLimiter: SlidingWindowRateLimiter
 ): Promise<{ status: number; body: unknown } | null> {
+  if (path === "/workspaces" && method === "GET") {
+    const user = await ctx.requireUser();
+    const spaces = await ctx.store.listUserWorkspaces(user.id);
+    return { status: 200, body: { spaces } };
+  }
+
   if (path === "/workspaces" && method === "POST") {
     const user = await ctx.requireUser();
     const input = parseBody(createWorkspaceSchema, ctx.req.body);
-    const workspace = await ctx.store.createWorkspace(user.id, input.name);
+    const workspace = await ctx.store.createWorkspace(user.id, input);
     const members = await ctx.store.getWorkspaceMembers(workspace.id);
     return { status: 201, body: { workspace, members } };
   }
 
   if (path === "/workspaces/current" && method === "GET") {
-    const user = await ctx.requireUser();
-    const current = await ctx.store.getCurrentWorkspace(user.id);
-    if (!current) {
-      return { status: 200, body: { workspace: null, members: [] } };
+    try {
+      const { userId, workspaceId } = await ctx.requireWorkspace();
+      const current = await ctx.store.getWorkspaceById(userId, workspaceId);
+      return { status: 200, body: current };
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "NO_WORKSPACE") {
+        return { status: 200, body: { workspace: null, members: [] } };
+      }
+      throw err;
     }
-    return { status: 200, body: current };
+  }
+
+  if (path === "/workspaces/current" && method === "PATCH") {
+    const { userId, workspaceId } = await ctx.requireWorkspace();
+    const input = parseBody(updateWorkspaceSchema, ctx.req.body);
+    const workspace = await ctx.store.updateWorkspace(workspaceId, userId, input);
+    return { status: 200, body: { workspace } };
+  }
+
+  if (path === "/workspaces/current" && method === "DELETE") {
+    const { userId, workspaceId } = await ctx.requireWorkspace();
+    await ctx.store.deleteWorkspace(workspaceId, userId);
+    return { status: 200, body: { deleted: true } };
+  }
+
+  if (path === "/workspaces/current/leave" && method === "POST") {
+    const { userId, workspaceId } = await ctx.requireWorkspace();
+    await ctx.store.leaveWorkspace(workspaceId, userId);
+    return { status: 200, body: { left: true } };
+  }
+
+  if (path === "/workspaces/current/transfer-ownership" && method === "POST") {
+    const { userId, workspaceId } = await ctx.requireWorkspace();
+    const input = parseBody(transferWorkspaceOwnershipSchema, ctx.req.body);
+    const members = await ctx.store.transferWorkspaceOwnership(
+      workspaceId,
+      userId,
+      input.targetUserId
+    );
+    return { status: 200, body: { members } };
+  }
+
+  const removeCurrentMemberMatch = /^\/workspaces\/current\/members\/([0-9a-fA-F-]{36})$/.exec(path);
+  if (removeCurrentMemberMatch && method === "DELETE") {
+    const targetUserId = removeCurrentMemberMatch[1]!;
+    const { userId, workspaceId } = await ctx.requireWorkspace();
+    await ctx.store.removeWorkspaceMember(workspaceId, userId, targetUserId);
+    return { status: 200, body: { removed: true } };
   }
 
   if (path === "/workspaces/invite-codes" && method === "POST") {

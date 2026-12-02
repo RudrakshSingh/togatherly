@@ -84,7 +84,7 @@ function RequireWorkspace({ children }: { children: React.ReactNode }) {
 }
 
 function SessionSync() {
-  const { accessToken, setSession, clearSession } = useAuthStore();
+  const { accessToken, activeSpaceId, setSession, setActiveSpaceId, clearSession } = useAuthStore();
   useEffect(() => {
     if (!accessToken) return;
     let active = true;
@@ -97,15 +97,22 @@ function SessionSync() {
           accessToken,
           workspace: res.workspace,
           members: res.members,
+          spaces: res.spaces ?? [],
         });
       })
-      .catch(() => {
-        if (active) clearSession();
+      .catch((err) => {
+        if (!active) return;
+        if (err && typeof err === "object" && "status" in err && (err as { status: number }).status === 403 && activeSpaceId) {
+          // Active space no longer accessible -> fall back to default accessible space
+          setActiveSpaceId(null);
+          return;
+        }
+        clearSession();
       });
     return () => {
       active = false;
     };
-  }, [accessToken, setSession, clearSession]);
+  }, [accessToken, activeSpaceId, setSession, setActiveSpaceId, clearSession]);
   return null;
 }
 

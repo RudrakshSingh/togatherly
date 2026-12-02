@@ -36,13 +36,21 @@ export async function handleAuthRoutes(
 
   if (path === "/auth/me" && method === "GET") {
     const user = await ctx.requireUser();
-    const workspaceData = await ctx.store.getCurrentWorkspace(user.id);
+    const spaces = await ctx.store.listUserWorkspaces(user.id);
+    let workspaceData: { workspace: unknown; members: unknown[] } | null = null;
+    try {
+      const { workspaceId } = await ctx.requireWorkspace();
+      workspaceData = await ctx.store.getWorkspaceById(user.id, workspaceId);
+    } catch {
+      workspaceData = await ctx.store.getCurrentWorkspace(user.id);
+    }
     return {
       status: 200,
       body: {
         user,
         workspace: workspaceData?.workspace ?? null,
         members: workspaceData?.members ?? [],
+        spaces,
       },
     };
   }

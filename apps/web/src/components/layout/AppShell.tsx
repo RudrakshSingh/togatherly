@@ -11,9 +11,11 @@ import {
   Bell,
   Plus,
   Activity,
+  Settings,
   WifiOff,
 } from "lucide-react";
-import { APP_NAME } from "@togetherly/config";
+import { APP_NAME, WORKSPACE_LIMITS } from "@togetherly/config";
+import { SpaceSwitcher } from "./SpaceSwitcher";
 import { api } from "../../services/api";
 import { useAuthStore } from "../../stores/auth-store";
 import { useWorkspaceRealtime } from "../../hooks/useWorkspaceRealtime";
@@ -68,7 +70,7 @@ export function AppShell() {
   const isChatListConnected = useChatRealtimeStatus((s) => s.isListConnected);
 
   const conversationsQuery = useQuery({
-    queryKey: ["conversations"],
+    queryKey: ["conversations", workspace?.id],
     queryFn: () => api.listConversations(),
     enabled: Boolean(workspace?.id),
     staleTime: 20_000,
@@ -86,12 +88,14 @@ export function AppShell() {
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white/95 backdrop-blur-md border-r border-ink/[0.08] px-4 py-6 justify-between z-20">
         <div className="space-y-6">
-          <div className="px-2 space-y-1">
+          <div className="px-2 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-lg font-semibold tracking-tight text-ink">{APP_NAME}</span>
-              <Badge tone="rose">{members.length}/2</Badge>
+              <Badge tone="rose">
+                {members.length}/{WORKSPACE_LIMITS.MAX_MEMBERS}
+              </Badge>
             </div>
-            <p className="text-xs text-ink-muted truncate">{workspace?.name ?? "Shared Workspace"}</p>
+            <SpaceSwitcher />
           </div>
 
           <Button className="w-full" onClick={() => navigate("/tasks?new=1")}>
@@ -159,6 +163,20 @@ export function AppShell() {
                 </NavLink>
               );
             })}
+            <NavLink
+              to="/together"
+              className={({ isActive }) =>
+                cn(
+                  "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors",
+                  isActive
+                    ? "bg-plum text-white"
+                    : "text-ink-muted hover:bg-ivory hover:text-ink"
+                )
+              }
+            >
+              <Settings className="h-4 w-4 shrink-0" />
+              <span>Settings</span>
+            </NavLink>
           </nav>
         </div>
 
@@ -181,15 +199,32 @@ export function AppShell() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 md:pl-64 xl:pr-80 pb-24 md:pb-10">
-        <header className="md:hidden sticky top-0 z-10 bg-ivory/90 backdrop-blur-md border-b border-ink/[0.08] safe-pt px-4 py-3 flex items-center justify-between">
-          <div className="min-w-0">
-            <span className="text-base font-semibold tracking-tight text-ink">{APP_NAME}</span>
-            <p className="text-[11px] text-ink-muted truncate">{workspace?.name}</p>
+        <header className="md:hidden sticky top-0 z-20 bg-ivory/90 backdrop-blur-md border-b border-ink/[0.08] safe-pt px-4 py-2.5 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex items-center gap-2">
+            <span className="text-base font-semibold tracking-tight text-ink shrink-0">{APP_NAME}</span>
+            <div className="w-36 sm:w-44">
+              <SpaceSwitcher compact />
+            </div>
           </div>
-          <div className="flex -space-x-2 shrink-0">
-            {members.map((m) => (
-              <Avatar key={m.userId} name={m.profile.displayName} url={m.profile.avatarUrl} size="sm" />
-            ))}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex -space-x-2">
+              {members.map((m) => (
+                <Avatar key={m.userId} name={m.profile.displayName} url={m.profile.avatarUrl} size="sm" />
+              ))}
+            </div>
+            <NavLink
+              to="/together"
+              aria-label="Workspace and account settings"
+              title="Settings"
+              className={({ isActive }) =>
+                cn(
+                  "flex h-8 w-8 items-center justify-center rounded-full border border-ink/10 transition-colors",
+                  isActive ? "bg-plum text-white" : "bg-white text-ink-muted hover:text-ink"
+                )
+              }
+            >
+              <Settings className="h-4 w-4" />
+            </NavLink>
           </div>
         </header>
 

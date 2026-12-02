@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Trash2,
 } from "lucide-react";
+import { WORKSPACE_LIMITS } from "@togetherly/config";
 import { updateProfileSchema, type UpdateProfileInput } from "@togetherly/types";
 import { api, ApiClientError } from "../../services/api";
 import { useAuthStore } from "../../stores/auth-store";
@@ -30,6 +31,8 @@ import {
 } from "../../components/ui/Primitives";
 import { useToastStore } from "../../components/ui/ToastProvider";
 import { PageTransition } from "../../components/ui/MotionPrimitives";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
+import { useSwitchSpace } from "../../hooks/useSwitchSpace";
 import { DeleteAccountModal } from "./DeleteAccountModal";
 
 const AnalyticsCharts = lazy(() =>
@@ -39,13 +42,21 @@ const AnalyticsCharts = lazy(() =>
 export function TogetherPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user, workspace, members, setUser, clearSession } = useAuthStore();
+  const { user, workspace, members, setUser, setWorkspaceState, setActiveSpaceId, clearSession } =
+    useAuthStore();
+  const { refreshSpaces, switchSpace } = useSwitchSpace();
   const pushToast = useToastStore((s) => s.push);
   const { canInstall, install } = usePwaInstall();
 
   const [inviteInfo, setInviteInfo] = useState<{ code: string; expiresAt: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
+  const [deleteSpaceOpen, setDeleteSpaceOpen] = useState(false);
+  const [spaceNameInput, setSpaceNameInput] = useState(workspace?.name ?? "");
+  const [spaceDescInput, setSpaceDescInput] = useState(workspace?.description ?? "");
+
+  const isOwner = members.some((m) => m.userId === user?.id && m.role === "owner");
 
   const analyticsQuery = useQuery({
     queryKey: ["analytics", workspace?.id],
@@ -133,13 +144,17 @@ export function TogetherPage() {
 
       {/* Workspace Members & 6-Digit Invite Code */}
       <Card className="p-4 sm:p-5 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-plum" />
-            <h2 className="text-sm font-semibold text-ink">Workspace members ({members.length}/2)</h2>
+            <h2 className="text-sm font-semibold text-ink">
+              Space members ({members.length}/{WORKSPACE_LIMITS.MAX_MEMBERS})
+            </h2>
           </div>
-          <Badge tone={members.length === 2 ? "sage" : "rose"}>
-            {members.length === 2 ? "Paired" : "Waiting for partner"}
+          <Badge tone={members.length >= WORKSPACE_LIMITS.MIN_MEMBERS ? "sage" : "rose"}>
+            {members.length >= WORKSPACE_LIMITS.MIN_MEMBERS
+              ? `Active (${members.length}/${WORKSPACE_LIMITS.MAX_MEMBERS})`
+              : `Needs ${WORKSPACE_LIMITS.MIN_MEMBERS}+ members`}
           </Badge>
         </div>
 
@@ -147,26 +162,76 @@ export function TogetherPage() {
           {members.map((m) => (
             <div
               key={m.userId}
-              className="rounded-xl bg-cream/80 border border-plum/10 p-3 flex items-center gap-3"
+              className="rounded-xl bg-cream/80 border border-plum/10 p-3 flex items-center justify-between gap-2"
             >
-              <Avatar name={m.profile.displayName} url={m.profile.avatarUrl} size="md" />
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-ink truncate">
-                  {m.profile.displayName} {m.userId === user?.id ? "(You)" : ""}
-                </p>
-                <p className="text-xs text-ink-muted truncate">{m.profile.email}</p>
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar name={m.profile.displayName} url={m.profile.avatarUrl} size="md" />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-ink truncate">
+                    {m.profile.displayName} {m.userId === user?.id ? "(You)" : ""}
+                  </p>
+                  <p className="text-xs text-ink-muted truncate">
+                    {m.profile.email} · {m.role}
+                  </p>
+                </div>
               </div>
+              {isOwner && m.userId !== user?.id && (
+                <div className="flex items-center gap-1 shrink-0">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        const res = await api.transferSpaceOwnership(m.userId);
+                        if (workspace) setWorkspaceState(workspace, res.members);
+                        await refreshSpaces();
+                        pushToast("success", `Transferred ownership to ${m.profile.displayName}`);
+                      } catch (err) {
+                        pushToast(
+                          "error",
+                          err instanceof ApiClientError ? err.message : "Transfer failed"
+                        );
+                      }
+                    }}
+                  >
+                    Make owner
+                  </Button>
+                  {m.role !== "owner" && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={async () => {
+                        try {
+                          await api.removeSpaceMember(m.userId);
+                          await refreshSpaces();
+                          pushToast("success", `Removed ${m.profile.displayName}`);
+                        } catch (err) {
+                          pushToast(
+                            "error",
+                            err instanceof ApiClientError ? err.message : "Could not remove member"
+                          );
+                        }
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>
 
-        {members.length < 2 && (
+        {members.length < WORKSPACE_LIMITS.MAX_MEMBERS && (
           <div className="rounded-2xl bg-rose-soft/55 border border-plum/15 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-sm font-semibold text-ink">Invite your partner</p>
+                <p className="text-sm font-semibold text-ink">Invite members</p>
                 <p className="text-xs text-ink-muted">
-                  Codes are single-use, hashed in PostgreSQL, and expire after 24 hours.
+                  Codes are single-use, hashed in PostgreSQL, and expire after 24 hours (max{" "}
+                  {WORKSPACE_LIMITS.MAX_MEMBERS} members).
                 </p>
               </div>
               <Button
@@ -279,18 +344,105 @@ export function TogetherPage() {
         )}
       </Card>
 
-      {/* Danger Zone / Account Deletion */}
-      <Card className="p-4 sm:p-5 border-rose-200 bg-rose-50/35 space-y-3">
+      {/* Space Settings & Actions */}
+      {isOwner && (
+        <Card className="p-4 sm:p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-ink">Space settings</h2>
+          <form
+            className="grid sm:grid-cols-2 gap-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                const res = await api.updateCurrentSpace({
+                  name: spaceNameInput.trim(),
+                  description: spaceDescInput.trim() || null,
+                });
+                setWorkspaceState(res.workspace, members);
+                await refreshSpaces();
+                pushToast("success", "Space updated.");
+              } catch (err) {
+                pushToast(
+                  "error",
+                  err instanceof ApiClientError ? err.message : "Could not update space"
+                );
+              }
+            }}
+          >
+            <Input
+              label="Space name"
+              value={spaceNameInput}
+              onChange={(e) => setSpaceNameInput(e.target.value)}
+              minLength={2}
+              maxLength={60}
+              required
+            />
+            <Input
+              label="Description"
+              value={spaceDescInput}
+              onChange={(e) => setSpaceDescInput(e.target.value)}
+              maxLength={500}
+            />
+            <div className="sm:col-span-2 flex justify-end">
+              <Button type="submit" size="sm">
+                Save space
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      {/* Danger Zone / Space & Account Deletion */}
+      <Card className="p-4 sm:p-5 border-rose-200 bg-rose-50/35 space-y-4">
         <div className="flex items-center gap-2 text-rose-700">
           <ShieldAlert className="h-4 w-4" />
           <h2 className="text-sm font-semibold">Danger zone</h2>
         </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-rose-200/70 pb-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-medium text-ink">Leave this space</p>
+            <p className="text-xs text-ink-muted">
+              Remove yourself from {workspace?.name}. Other spaces you belong to are unaffected.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="shrink-0 self-start sm:self-center"
+            onClick={() => setLeaveConfirmOpen(true)}
+          >
+            Leave space
+          </Button>
+        </div>
+
+        {isOwner && (
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-rose-200/70 pb-3">
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-ink">Delete this space</p>
+              <p className="text-xs text-ink-muted">
+                Permanently delete {workspace?.name} and all of its tasks, memories, and chats.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              className="shrink-0 self-start sm:self-center"
+              onClick={() => setDeleteSpaceOpen(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete space</span>
+            </Button>
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="space-y-0.5">
             <p className="text-xs font-medium text-ink">Delete account</p>
             <p className="text-xs text-ink-muted">
-              Permanently delete your account, profile, and personal data. Shared workspace data
-              is preserved for your partner if they remain.
+              Permanently delete your account, profile, and personal data. Shared space data is
+              preserved for surviving members.
             </p>
           </div>
           <Button
@@ -306,6 +458,58 @@ export function TogetherPage() {
         </div>
       </Card>
       </div>
+
+      <ConfirmDialog
+        open={leaveConfirmOpen}
+        title="Leave this space?"
+        description={`You will lose access to "${workspace?.name}". Your other spaces will remain untouched.`}
+        confirmLabel="Leave space"
+        onConfirm={async () => {
+          try {
+            await api.leaveCurrentSpace();
+            setLeaveConfirmOpen(false);
+            setActiveSpaceId(null);
+            const spacesRes = await api.listSpaces();
+            const next = spacesRes.spaces[0];
+            if (next) {
+              await switchSpace(next.workspace.id);
+            } else {
+              setWorkspaceState(null, [], []);
+              navigate("/onboarding", { replace: true });
+            }
+            pushToast("success", "Left space.");
+          } catch (err) {
+            pushToast("error", err instanceof ApiClientError ? err.message : "Could not leave space");
+          }
+        }}
+        onCancel={() => setLeaveConfirmOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={deleteSpaceOpen}
+        title="Delete this space permanently?"
+        description={`This deletes "${workspace?.name}" and all tasks, calendar events, memories, and conversations inside it.`}
+        confirmLabel="Delete space"
+        onConfirm={async () => {
+          try {
+            await api.deleteCurrentSpace();
+            setDeleteSpaceOpen(false);
+            setActiveSpaceId(null);
+            const spacesRes = await api.listSpaces();
+            const next = spacesRes.spaces[0];
+            if (next) {
+              await switchSpace(next.workspace.id);
+            } else {
+              setWorkspaceState(null, [], []);
+              navigate("/onboarding", { replace: true });
+            }
+            pushToast("success", "Space deleted.");
+          } catch (err) {
+            pushToast("error", err instanceof ApiClientError ? err.message : "Could not delete space");
+          }
+        }}
+        onCancel={() => setDeleteSpaceOpen(false)}
+      />
 
       <DeleteAccountModal
         open={deleteAccountOpen}

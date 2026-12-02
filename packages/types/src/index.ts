@@ -85,14 +85,36 @@ export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 // Workspace & Invite Schemas
 // ============================================================================
 
+export const SpaceThemeSchema = z.enum(["blush", "sage", "lavender", "ivory", "plum"]);
+export type SpaceTheme = z.infer<typeof SpaceThemeSchema>;
+
 export const createWorkspaceSchema = z.object({
   name: z
     .string()
     .trim()
-    .min(2, "Workspace name must be at least 2 characters")
-    .max(60, "Workspace name must be 60 characters or less"),
+    .min(2, "Space name must be at least 2 characters")
+    .max(60, "Space name must be 60 characters or less"),
+  description: z.string().trim().max(500).nullable().transform(emptyStringToNull).optional(),
+  avatarUrl: z
+    .string()
+    .trim()
+    .url("Avatar must be a valid URL")
+    .max(500)
+    .or(z.literal(""))
+    .nullable()
+    .transform(emptyStringToNull)
+    .optional(),
+  theme: SpaceThemeSchema.optional(),
 });
 export type CreateWorkspaceInput = z.infer<typeof createWorkspaceSchema>;
+
+export const updateWorkspaceSchema = createWorkspaceSchema.partial();
+export type UpdateWorkspaceInput = z.infer<typeof updateWorkspaceSchema>;
+
+export const transferWorkspaceOwnershipSchema = z.object({
+  targetUserId: z.string().uuid("Target member must be a valid user ID"),
+});
+export type TransferWorkspaceOwnershipInput = z.infer<typeof transferWorkspaceOwnershipSchema>;
 
 export const joinWorkspaceSchema = z.object({
   code: z
@@ -139,7 +161,7 @@ export const createTaskSchema = z.object({
     .nullable()
     .transform(emptyStringToNull)
     .optional(),
-  assigneeIds: z.array(z.string().uuid()).max(2).default([]),
+  assigneeIds: z.array(z.string().uuid()).max(8).default([]),
   recurrence: recurrenceConfigSchema,
 });
 export type CreateTaskInput = z.infer<typeof createTaskSchema>;
@@ -366,6 +388,181 @@ export interface DeleteAccountResult {
 }
 
 // ============================================================================
+// Group Expenses & Smart Split Schemas (Group Khata)
+// ============================================================================
+
+export const ExpenseCategorySchema = z.enum([
+  "Food",
+  "Travel",
+  "Stay",
+  "Shopping",
+  "Transport",
+  "Entertainment",
+  "Utilities",
+  "Other",
+]);
+export type ExpenseCategory = z.infer<typeof ExpenseCategorySchema>;
+
+export const ExpenseSplitMethodSchema = z.enum(["equal", "custom", "percentage"]);
+export type ExpenseSplitMethod = z.infer<typeof ExpenseSplitMethodSchema>;
+
+export const expensePayerInputSchema = z.object({
+  userId: z.string().uuid(),
+  paidPaise: z.number().int().positive("Paid amount must be greater than 0"),
+});
+
+export const expenseParticipantInputSchema = z.object({
+  userId: z.string().uuid(),
+  sharePaise: z.number().int().min(0).optional(),
+  percentageBps: z.number().int().min(0).max(10_000).optional(),
+});
+
+export const createExpenseSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(1, "Expense title is required")
+    .max(120, "Title must be 120 characters or less"),
+  totalPaise: z
+    .number()
+    .int("Amount must be in whole paise")
+    .positive("Amount must be greater than 0")
+    .max(100_000_000_00, "Amount exceeds maximum limit"),
+  currency: z.literal("INR").default("INR"),
+  category: ExpenseCategorySchema.default("Other"),
+  expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format").optional(),
+  notes: z.string().trim().max(1000).nullable().transform(emptyStringToNull).optional(),
+  receiptMediaId: z.string().uuid().nullable().optional(),
+  splitMethod: ExpenseSplitMethodSchema.default("equal"),
+  payers: z.array(expensePayerInputSchema).min(1, "At least one payer is required").max(8),
+  participants: z
+    .array(expenseParticipantInputSchema)
+    .min(1, "At least one participant is required")
+    .max(8),
+});
+export type CreateExpenseInput = z.infer<typeof createExpenseSchema>;
+
+export const updateExpenseSchema = createExpenseSchema.partial();
+export type UpdateExpenseInput = z.infer<typeof updateExpenseSchema>;
+
+export const createSettlementSchema = z
+  .object({
+    payerId: z.string().uuid(),
+    receiverId: z.string().uuid(),
+    amountPaise: z
+      .number()
+      .int("Settlement amount must be in whole paise")
+      .positive("Settlement amount must be greater than 0")
+      .max(100_000_000_00, "Amount exceeds maximum limit"),
+    settlementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format").optional(),
+    notes: z.string().trim().max(500).nullable().transform(emptyStringToNull).optional(),
+    proofMediaId: z.string().uuid().nullable().optional(),
+  })
+  .refine((v) => v.payerId !== v.receiverId, {
+    message: "Payer and receiver must be different members",
+  });
+export type CreateSettlementInput = z.infer<typeof createSettlementSchema>;
+
+export interface ExpensePayer {
+  id: string;
+  expenseId: string;
+  userId: string | null;
+  paidPaise: number;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+export interface ExpenseSplit {
+  id: string;
+  expenseId: string;
+  userId: string | null;
+  sharePaise: number;
+  percentageBps: number | null;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+export interface Expense {
+  id: string;
+  workspaceId: string;
+  createdBy: string | null;
+  title: string;
+  totalPaise: number;
+  currency: "INR";
+  category: ExpenseCategory;
+  splitMethod: ExpenseSplitMethod;
+  expenseDate: string;
+  notes: string | null;
+  receiptMediaId: string | null;
+  receiptSignedUrl?: string | null;
+  payers: ExpensePayer[];
+  splits: ExpenseSplit[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExpenseSettlement {
+  id: string;
+  workspaceId: string;
+  payerId: string | null;
+  payerName: string;
+  receiverId: string | null;
+  receiverName: string;
+  amountPaise: number;
+  settlementDate: string;
+  notes: string | null;
+  proofMediaId: string | null;
+  proofSignedUrl?: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface MemberBalance {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  totalPaidPaise: number;
+  totalOwedPaise: number;
+  settlementsPaidPaise: number;
+  settlementsReceivedPaise: number;
+  netBalancePaise: number;
+}
+
+export interface SuggestedSettlement {
+  fromUserId: string;
+  fromName: string;
+  toUserId: string;
+  toName: string;
+  amountPaise: number;
+}
+
+export interface ExpenseDashboardSummary {
+  workspaceId: string;
+  currency: "INR";
+  totalGroupPaise: number;
+  myPaidPaise: number;
+  mySharePaise: number;
+  owedToMePaise: number;
+  iOwePaise: number;
+  netBalancePaise: number;
+  memberBalances: MemberBalance[];
+  simplifiedDebts: SuggestedSettlement[];
+  recentExpenses: Expense[];
+  recentSettlements: ExpenseSettlement[];
+}
+
+export interface ExpenseAuditEntry {
+  id: string;
+  workspaceId: string;
+  expenseId: string | null;
+  settlementId: string | null;
+  actorId: string | null;
+  action: "expense_created" | "expense_updated" | "expense_deleted" | "settlement_recorded";
+  snapshot: Record<string, unknown>;
+  createdAt: string;
+}
+
+// ============================================================================
 // Domain Entities & API Response Types
 // ============================================================================
 
@@ -381,9 +578,19 @@ export interface Profile {
 export interface Workspace {
   id: string;
   name: string;
+  description?: string | null;
+  avatarUrl?: string | null;
+  theme?: SpaceTheme | string | null;
+  status?: "pending_setup" | "active";
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkspaceSummary {
+  workspace: Workspace;
+  role: "owner" | "partner";
+  memberCount: number;
 }
 
 export interface WorkspaceMember {

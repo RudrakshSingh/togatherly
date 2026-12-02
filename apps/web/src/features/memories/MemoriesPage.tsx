@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Calendar, Film, FileText, Images, Plus, Sparkles, Trash2 } from "lucide-react";
 import type { Memory, PaginatedResponse } from "@togetherly/types";
+import { useAuthStore } from "../../stores/auth-store";
 import { api, ApiClientError } from "../../services/api";
 import { useSignedMediaUrls } from "../../hooks/useSignedMediaUrls";
 import { PageTransition, StaggerContainer, StaggerItem } from "../../components/ui/MotionPrimitives";
@@ -33,13 +34,15 @@ export function MemoriesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pushToast = useToastStore((s) => s.push);
+  const workspaceId = useAuthStore((s) => s.workspace?.id);
   const [page, setPage] = useState(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pendingDeleteMemory, setPendingDeleteMemory] = useState<Memory | null>(null);
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["memories", page],
+    queryKey: ["memories", workspaceId, page],
     queryFn: () => api.listMemories(page, 20),
+    enabled: Boolean(workspaceId),
   });
 
   const deleteMutation = useMutation({

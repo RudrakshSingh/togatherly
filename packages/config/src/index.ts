@@ -11,13 +11,29 @@ export const THEME_COLORS = {
   white: "#FFFFFF",
 } as const;
 
+export const SPACE_THEMES = ["blush", "sage", "lavender", "ivory", "plum"] as const;
+export type SpaceTheme = (typeof SPACE_THEMES)[number];
+
 export const WORKSPACE_LIMITS = {
-  MAX_MEMBERS: 2,
+  MIN_MEMBERS: 2,
+  MAX_MEMBERS: 8,
   INVITE_CODE_LENGTH: 6,
   INVITE_EXPIRY_HOURS: 24,
   JOIN_RATE_LIMIT_MAX_ATTEMPTS: 5,
   JOIN_RATE_LIMIT_WINDOW_MS: 15 * 60 * 1000,
 } as const;
+
+export const EXPENSE_CATEGORIES = [
+  "Food",
+  "Travel",
+  "Stay",
+  "Shopping",
+  "Transport",
+  "Entertainment",
+  "Utilities",
+  "Other",
+] as const;
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 
 export const TASK_CATEGORIES = [
   "Home",

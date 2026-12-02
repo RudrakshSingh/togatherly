@@ -14,9 +14,9 @@ export async function handleMediaRoutes(
   ctx: RouteContext
 ): Promise<{ status: number; body: unknown } | null> {
   if (path === "/media/upload-intents" && method === "POST") {
-    const user = await ctx.requireUser();
+    const { userId, workspaceId } = await ctx.requireWorkspace();
     const input = parseBody(createUploadIntentSchema, ctx.req.body);
-    const intent = await ctx.store.createUploadIntent(user.id, input);
+    const intent = await ctx.store.createUploadIntent(userId, input, workspaceId);
     return { status: 201, body: intent };
   }
 
@@ -40,9 +40,9 @@ export async function handleMediaRoutes(
   }
 
   if (path === "/media/signed-urls" && method === "POST") {
-    const user = await ctx.requireUser();
+    const { userId, workspaceId } = await ctx.requireWorkspace();
     const input = parseBody(createSignedUrlsSchema, ctx.req.body);
-    const result = await ctx.store.createSignedReadUrls(user.id, input.mediaIds);
+    const result = await ctx.store.createSignedReadUrls(userId, input.mediaIds, workspaceId);
     return { status: 200, body: result };
   }
 
