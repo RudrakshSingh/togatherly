@@ -421,12 +421,17 @@ export class SupabaseStore implements TogetherlyStore {
     await this.admin.auth.admin.signOut(accessToken).catch(() => undefined);
   }
 
-  async authenticate(accessToken: string): Promise<Profile> {
+  async authenticateUserId(accessToken: string): Promise<string> {
     const { data, error } = await this.admin.auth.getUser(accessToken);
     if (error || !data.user) {
       throw new ApiError(401, "UNAUTHORIZED", "Invalid or expired session");
     }
-    return this.getProfileById(data.user.id);
+    return data.user.id;
+  }
+
+  async authenticate(accessToken: string): Promise<Profile> {
+    const userId = await this.authenticateUserId(accessToken);
+    return this.getProfileById(userId);
   }
 
   async updateProfile(userId: string, input: UpdateProfileInput): Promise<Profile> {
@@ -462,9 +467,7 @@ export class SupabaseStore implements TogetherlyStore {
     return mapWorkspace(row);
   }
 
-  async getCurrentWorkspace(
-    userId: string
-  ): Promise<{ workspace: Workspace; members: WorkspaceMember[] } | null> {
+  async getCurrentWorkspaceId(userId: string): Promise<string | null> {
     const { data: membership, error: memErr } = await this.admin
       .from("workspace_members")
       .select("workspace_id")
@@ -474,9 +477,15 @@ export class SupabaseStore implements TogetherlyStore {
     if (memErr) {
       throw new ApiError(500, "DB_ERROR", memErr.message);
     }
-    if (!membership) return null;
+    return membership ? (membership as { workspace_id: string }).workspace_id : null;
+  }
 
-    const wsId = (membership as { workspace_id: string }).workspace_id;
+  async getCurrentWorkspace(
+    userId: string
+  ): Promise<{ workspace: Workspace; members: WorkspaceMember[] } | null> {
+    const wsId = await this.getCurrentWorkspaceId(userId);
+    if (!wsId) return null;
+
     const [{ data: ws, error: wsErr }, members] = await Promise.all([
       this.admin.from("workspaces").select("*").eq("id", wsId).single(),
       this.getWorkspaceMembers(wsId),
@@ -575,6 +584,74 @@ export class SupabaseStore implements TogetherlyStore {
   }
 
   async listTasks(workspaceId: string, filters: TaskQueryFilters): Promise<PaginatedResponse<Task>> {
+    const today = todayIsoDate();
+
+    // Fast SQL-paginated path when assigneeId and priority-weight sort are not required
+    const canPaginateInSql =
+      !filters.assigneeId &&
+      filters.sortBy !== "priority";
+
+    if (canPaginateInSql) {
+      let query = this.admin
+        .from("tasks")
+        .select(
+          "*, task_assignees(user_id, profiles(id, email, display_name, avatar_url, created_at, updated_at))",
+          { count: "exact" }
+        )
+        .eq("workspace_id", workspaceId);
+
+      if (filters.status) {
+        query = query.eq("status", filters.status);
+      }
+      if (filters.priority) {
+        query = query.eq("priority", filters.priority);
+      }
+      if (filters.category) {
+        query = query.ilike("category", filters.category);
+      }
+      if (filters.dueFilter && filters.dueFilter !== "all") {
+        if (filters.dueFilter === "today") {
+          query = query.eq("due_date", today);
+        } else if (filters.dueFilter === "upcoming") {
+          query = query.eq("status", "pending").gt("due_date", today);
+        } else if (filters.dueFilter === "overdue") {
+          query = query.eq("status", "pending").lt("due_date", today);
+        }
+      }
+      if (filters.search) {
+        const sanitized = filters.search.trim().replace(/[,%()]/g, "");
+        if (sanitized.length > 0) {
+          query = query.or(
+            `title.ilike.%${sanitized}%,description.ilike.%${sanitized}%,notes.ilike.%${sanitized}%`
+          );
+        }
+      }
+
+      const ascending = filters.sortOrder !== "desc";
+      if (filters.sortBy === "due_date") {
+        query = query.order("due_date", { ascending, nullsFirst: false });
+      } else {
+        query = query.order("created_at", { ascending });
+      }
+
+      const offset = (filters.page - 1) * filters.limit;
+      const { data, count, error } = await query.range(offset, offset + filters.limit - 1);
+      if (error) {
+        throw new ApiError(500, "DB_ERROR", error.message);
+      }
+
+      const total = count ?? 0;
+      return {
+        data: (data ?? []).map((r) => mapTask(r as TaskRow)),
+        pagination: {
+          page: filters.page,
+          limit: filters.limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / filters.limit)),
+        },
+      };
+    }
+
     const { data, error } = await this.admin
       .from("tasks")
       .select("*, task_assignees(user_id, profiles(id, email, display_name, avatar_url, created_at, updated_at))")
@@ -587,7 +664,6 @@ export class SupabaseStore implements TogetherlyStore {
     }
 
     let items = (data ?? []).map((r) => mapTask(r as TaskRow));
-    const today = todayIsoDate();
 
     if (filters.status) {
       items = items.filter((t) => t.status === filters.status);
@@ -1824,6 +1900,9 @@ export class SupabaseStore implements TogetherlyStore {
           rs && Date.parse(rs.read_at) > Date.parse(viewerMem.last_read_at)
             ? rs.read_at
             : viewerMem.last_read_at;
+        if (Date.parse(conv.last_message_at) <= Date.parse(watermark)) {
+          return [conv.id, 0] as const;
+        }
         const unread = await this.computeConversationUnreadCount(conv.id, viewerUserId, watermark);
         return [conv.id, unread] as const;
       })
@@ -2493,6 +2572,23 @@ export class SupabaseStore implements TogetherlyStore {
     if (delErr || !updated) {
       throw new ApiError(500, "DB_ERROR", delErr?.message ?? "Could not delete message");
     }
+
+    // Clean up message_attachments and any now-unreferenced media items
+    const { data: attRows } = await this.admin
+      .from("message_attachments")
+      .select("media_id")
+      .eq("message_id", messageId);
+    const attMediaIds = Array.from(
+      new Set(((attRows ?? []) as Array<{ media_id: string }>).map((a) => a.media_id))
+    );
+    if (attMediaIds.length > 0) {
+      await this.admin.from("message_attachments").delete().eq("message_id", messageId);
+      for (const mediaId of attMediaIds) {
+        await this.admin.rpc("delete_media_if_unreferenced", { p_media_id: mediaId });
+      }
+      void this.drainStorageCleanup(MEDIA_LIMITS.CLEANUP_BATCH_LIMIT).catch(() => undefined);
+    }
+
     const [hydrated] = await this.hydrateMessagesBatch([updated as MessageRow]);
     return hydrated!;
   }
@@ -3210,18 +3306,52 @@ export class SupabaseStore implements TogetherlyStore {
       itemsByMem.set(lr.memory_id, list);
     }
 
-    return memRows.map((m) => ({
-      id: m.id,
-      workspaceId: m.workspace_id,
-      createdBy: m.created_by,
-      title: m.title,
-      description: m.description,
-      memoryDate: m.memory_date,
-      coverMediaId: m.cover_media_id,
-      items: itemsByMem.get(m.id) ?? [],
-      createdAt: m.created_at,
-      updatedAt: m.updated_at,
-    }));
+    const coverPaths = Array.from(
+      new Set(
+        memRows
+          .map((m) => {
+            const items = itemsByMem.get(m.id) ?? [];
+            const coverItem =
+              (m.cover_media_id ? items.find((i) => i.mediaId === m.cover_media_id) : undefined) ??
+              items.find((i) => i.media.kind === "image");
+            return coverItem?.media.storagePath ?? null;
+          })
+          .filter((p): p is string => Boolean(p))
+      )
+    );
+
+    const coverUrlByPath = new Map<string, string>();
+    if (coverPaths.length > 0) {
+      const { data: signedList } = await this.admin.storage
+        .from(MEDIA_LIMITS.BUCKET)
+        .createSignedUrls(coverPaths, MEDIA_LIMITS.SIGNED_READ_URL_TTL_SECONDS);
+      for (const entry of signedList ?? []) {
+        if (entry.path && entry.signedUrl) {
+          coverUrlByPath.set(entry.path, entry.signedUrl);
+        }
+      }
+    }
+
+    return memRows.map((m) => {
+      const items = itemsByMem.get(m.id) ?? [];
+      const coverItem =
+        (m.cover_media_id ? items.find((i) => i.mediaId === m.cover_media_id) : undefined) ??
+        items.find((i) => i.media.kind === "image");
+      const coverSignedUrl = coverItem ? (coverUrlByPath.get(coverItem.media.storagePath) ?? null) : null;
+      return {
+        id: m.id,
+        workspaceId: m.workspace_id,
+        createdBy: m.created_by,
+        title: m.title,
+        description: m.description,
+        memoryDate: m.memory_date,
+        coverMediaId: m.cover_media_id,
+        ...(coverSignedUrl ? { coverSignedUrl } : {}),
+        items,
+        createdAt: m.created_at,
+        updatedAt: m.updated_at,
+      };
+    });
   }
 
   async listMemories(
@@ -3329,6 +3459,16 @@ export class SupabaseStore implements TogetherlyStore {
     input: UpdateMemoryInput
   ): Promise<Memory> {
     const existing = await this.getMemoryById(workspaceId, memoryId);
+    const previousCandidateIds = new Set<string>(existing.items.map((i) => i.mediaId));
+    if (existing.coverMediaId) {
+      previousCandidateIds.add(existing.coverMediaId);
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (input.title !== undefined) patch.title = input.title.trim();
+    if (input.description !== undefined) patch.description = input.description ?? null;
+    if (input.memoryDate !== undefined) patch.memory_date = input.memoryDate;
+    if (input.coverMediaId !== undefined) patch.cover_media_id = input.coverMediaId;
 
     if (input.mediaIds !== undefined) {
       const uniqueIds = Array.from(new Set(input.mediaIds));
@@ -3343,6 +3483,13 @@ export class SupabaseStore implements TogetherlyStore {
           throw new ApiError(400, "INVALID_MEDIA", "Memory media must belong to the same workspace");
         }
       }
+      if (
+        input.coverMediaId === undefined &&
+        existing.coverMediaId &&
+        !uniqueIds.includes(existing.coverMediaId)
+      ) {
+        patch.cover_media_id = null;
+      }
       await this.admin.from("memory_media").delete().eq("memory_id", memoryId);
       if (uniqueIds.length > 0) {
         const { error: insErr } = await this.admin.from("memory_media").insert(
@@ -3356,12 +3503,6 @@ export class SupabaseStore implements TogetherlyStore {
       }
     }
 
-    const patch: Record<string, unknown> = {};
-    if (input.title !== undefined) patch.title = input.title.trim();
-    if (input.description !== undefined) patch.description = input.description ?? null;
-    if (input.memoryDate !== undefined) patch.memory_date = input.memoryDate;
-    if (input.coverMediaId !== undefined) patch.cover_media_id = input.coverMediaId;
-
     if (Object.keys(patch).length > 0) {
       const { error: updErr } = await this.admin
         .from("memories")
@@ -3369,6 +3510,30 @@ export class SupabaseStore implements TogetherlyStore {
         .eq("id", existing.id)
         .eq("workspace_id", workspaceId);
       if (updErr) throw new ApiError(400, "MEMORY_UPDATE_FAILED", updErr.message);
+    }
+
+    const retainedIds = new Set<string>(
+      input.mediaIds !== undefined ? input.mediaIds : existing.items.map((i) => i.mediaId)
+    );
+    const effectiveCoverId =
+      patch.cover_media_id !== undefined
+        ? (patch.cover_media_id as string | null)
+        : existing.coverMediaId;
+    if (effectiveCoverId) {
+      retainedIds.add(effectiveCoverId);
+    }
+
+    let cleanedAny = false;
+    for (const candidateId of previousCandidateIds) {
+      if (!retainedIds.has(candidateId)) {
+        const { data: deleted } = await this.admin.rpc("delete_media_if_unreferenced", {
+          p_media_id: candidateId,
+        });
+        if (deleted) cleanedAny = true;
+      }
+    }
+    if (cleanedAny) {
+      void this.drainStorageCleanup(MEDIA_LIMITS.CLEANUP_BATCH_LIMIT).catch(() => undefined);
     }
 
     return this.getMemoryById(workspaceId, memoryId);

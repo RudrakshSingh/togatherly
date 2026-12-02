@@ -53,14 +53,16 @@ export function AppShell() {
     queryKey: ["activity", workspace?.id, 1],
     queryFn: () => api.listActivity(1, 8),
     enabled: Boolean(workspace?.id),
-    refetchInterval: 30_000,
+    staleTime: 25_000,
+    refetchInterval: 60_000,
   });
 
   const notificationsQuery = useQuery({
     queryKey: ["notifications", workspace?.id, 1],
     queryFn: () => api.listNotifications(1, 20),
     enabled: Boolean(workspace?.id),
-    refetchInterval: 30_000,
+    staleTime: 25_000,
+    refetchInterval: 60_000,
   });
 
   const isChatListConnected = useChatRealtimeStatus((s) => s.isListConnected);

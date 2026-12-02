@@ -406,8 +406,8 @@ export function MessageView({
     queryKey: ["conversation", conversationId],
     queryFn: () => api.getConversation(conversationId),
     enabled: Boolean(conversationId),
-    staleTime: 20_000,
-    refetchInterval: 25_000,
+    staleTime: 25_000,
+    refetchInterval: isThreadConnected ? 45_000 : 20_000,
     refetchOnWindowFocus: true,
   });
 

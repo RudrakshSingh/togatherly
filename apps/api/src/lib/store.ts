@@ -73,11 +73,13 @@ export interface TogetherlyStore {
   login(input: LoginInput): Promise<AuthSessionResult>;
   logout(accessToken: string): Promise<void>;
   authenticate(accessToken: string): Promise<Profile>;
+  authenticateUserId(accessToken: string): Promise<string>;
   updateProfile(userId: string, input: UpdateProfileInput): Promise<Profile>;
 
   // Workspaces & Invites
   createWorkspace(userId: string, name: string): Promise<Workspace>;
   getCurrentWorkspace(userId: string): Promise<{ workspace: Workspace; members: WorkspaceMember[] } | null>;
+  getCurrentWorkspaceId(userId: string): Promise<string | null>;
   getWorkspaceMembership(userId: string, workspaceId: string): Promise<WorkspaceMember | null>;
   getWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]>;
   createInviteCode(workspaceId: string, userId: string, codeHash: string, expiresAt: string): Promise<void>;

@@ -62,6 +62,8 @@ export function createApiHandler(store: TogetherlyStore, options: RouterOptions 
 
     const accessToken = extractBearerToken(req.headers);
     let cachedUser: Awaited<ReturnType<TogetherlyStore["authenticate"]>> | null = null;
+    let cachedUserId: string | null = null;
+    let cachedWorkspace: { userId: string; workspaceId: string } | null = null;
 
     const requireUser = async () => {
       if (cachedUser) return cachedUser;
@@ -69,16 +71,26 @@ export function createApiHandler(store: TogetherlyStore, options: RouterOptions 
         throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
       }
       cachedUser = await store.authenticate(accessToken);
+      cachedUserId = cachedUser.id;
       return cachedUser;
     };
 
     const requireWorkspace = async () => {
-      const user = await requireUser();
-      const current = await store.getCurrentWorkspace(user.id);
-      if (!current) {
+      if (cachedWorkspace) return cachedWorkspace;
+      let userId = cachedUser?.id ?? cachedUserId;
+      if (!userId) {
+        if (!accessToken) {
+          throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
+        }
+        userId = await store.authenticateUserId(accessToken);
+        cachedUserId = userId;
+      }
+      const workspaceId = await store.getCurrentWorkspaceId(userId);
+      if (!workspaceId) {
         throw new ApiError(403, "NO_WORKSPACE", "Create or join a shared workspace first");
       }
-      return { userId: user.id, workspaceId: current.workspace.id };
+      cachedWorkspace = { userId, workspaceId };
+      return cachedWorkspace;
     };
 
     const ctx: RouteContext = {

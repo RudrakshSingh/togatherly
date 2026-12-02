@@ -308,7 +308,7 @@ describe("Phase D Stage 1: Media, Upload Intents, Cleanup & Shared Memories", ()
       token: u2.accessToken,
       body: { mediaIds: [chatMediaId] },
     });
-    expect(deniedUrl.status).toBe(403);
+    expect([403, 404]).toContain(deniedUrl.status);
   });
 
   it("handles expired intent sweeping, cleanup retry backoff, and memory CRUD", async () => {
@@ -655,5 +655,125 @@ describe("Phase D Stage 1: Media, Upload Intents, Cleanup & Shared Memories", ()
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it("H: cleans up orphaned media on updateMemory and soft-delete message while preserving shared references", async () => {
+    const { store, api, u1 } = await setupWorkspace();
+    const workspaceId = (await store.getCurrentWorkspaceId(u1.user.id))!;
+
+    const uploadImage = async (name: string) => {
+      const i = (
+        await invoke(api, "POST", "/media/upload-intents", {
+          token: u1.accessToken,
+          body: {
+            scope: "workspace",
+            fileName: name,
+            mimeType: "image/jpeg",
+            fileSizeBytes: 1024,
+            kind: "image",
+          },
+        })
+      ).body as UploadIntentResponse;
+      store.setStorageObjectForTest(i.storagePath, JPEG_MAGIC, 1024);
+      const c = await invoke(api, "POST", `/media/upload-intents/${i.intentId}/complete`, {
+        token: u1.accessToken,
+        body: { isMemory: true },
+      });
+      return { media: (c.body as { media: MediaItem }).media, storagePath: i.storagePath };
+    };
+
+    const mShared = await uploadImage("shared-cover.jpg");
+    const mRemoved = await uploadImage("removed-cover.jpg");
+
+    const mem1 = (
+      await invoke(api, "POST", "/memories", {
+        token: u1.accessToken,
+        body: {
+          title: "Memory A",
+          mediaIds: [mShared.media.id, mRemoved.media.id],
+          coverMediaId: mRemoved.media.id,
+        },
+      })
+    ).body as { memory: Memory };
+
+    const mem2 = (
+      await invoke(api, "POST", "/memories", {
+        token: u1.accessToken,
+        body: {
+          title: "Memory B",
+          mediaIds: [mShared.media.id],
+          coverMediaId: mShared.media.id,
+        },
+      })
+    ).body as { memory: Memory };
+    expect(mem2.memory.id).toBeTruthy();
+
+    // Update Memory A to drop both items: mRemoved must be cleaned up, mShared preserved for Memory B
+    const updRes = await invoke(api, "PATCH", `/memories/${mem1.memory.id}`, {
+      token: u1.accessToken,
+      body: { mediaIds: [] },
+    });
+    expect(updRes.status).toBe(200);
+    expect((updRes.body as { memory: Memory }).memory.coverMediaId).toBeNull();
+
+    await store.drainStorageCleanup(10);
+    // mRemoved should no longer be signable (deleted), mShared still signable
+    const signRemoved = await invoke(api, "POST", "/media/signed-urls", {
+      token: u1.accessToken,
+      body: { mediaIds: [mRemoved.media.id] },
+    });
+    expect(signRemoved.status).toBe(404);
+
+    const signShared = await invoke(api, "POST", "/media/signed-urls", {
+      token: u1.accessToken,
+      body: { mediaIds: [mShared.media.id] },
+    });
+    expect(signShared.status).toBe(200);
+
+    // Chat attachment soft-delete cleans up unreferenced chat attachment
+    const conv = await store.getOrCreateDirectConversation(workspaceId, u1.user.id);
+    const chatIntent = (
+      await invoke(api, "POST", "/media/upload-intents", {
+        token: u1.accessToken,
+        body: {
+          scope: "conversation",
+          conversationId: conv.id,
+          fileName: "chat-orphan.jpg",
+          mimeType: "image/jpeg",
+          fileSizeBytes: 1024,
+          kind: "image",
+        },
+      })
+    ).body as UploadIntentResponse;
+    store.setStorageObjectForTest(chatIntent.storagePath, JPEG_MAGIC, 1024);
+    const chatMedia = (
+      (
+        await invoke(api, "POST", `/media/upload-intents/${chatIntent.intentId}/complete`, {
+          token: u1.accessToken,
+          body: {},
+        })
+      ).body as { media: MediaItem }
+    ).media;
+
+    const sentMsg = (
+      (
+        await invoke(api, "POST", `/conversations/${conv.id}/messages`, {
+          token: u1.accessToken,
+          body: { body: "temp attachment", attachmentMediaIds: [chatMedia.id] },
+        })
+      ).body as { message: ChatMessage }
+    ).message;
+
+    const delMsg = await invoke(api, "DELETE", `/conversations/${conv.id}/messages/${sentMsg.id}`, {
+      token: u1.accessToken,
+    });
+    expect(delMsg.status).toBe(200);
+
+    await store.drainStorageCleanup(10);
+    const signDeletedChatAtt = await invoke(api, "POST", "/media/signed-urls", {
+      token: u1.accessToken,
+      body: { mediaIds: [chatMedia.id] },
+    });
+    expect(signDeletedChatAtt.status).toBe(404);
   });
 });

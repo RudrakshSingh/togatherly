@@ -308,16 +308,17 @@ export class MemoryStore implements TogetherlyStore {
     this.sessions.delete(accessToken);
   }
 
-  async authenticate(accessToken: string): Promise<Profile> {
+  async authenticateUserId(accessToken: string): Promise<string> {
     const uid = this.sessions.get(accessToken);
-    if (!uid) {
+    if (!uid || !this.users.has(uid)) {
       throw new ApiError(401, "UNAUTHORIZED", "Invalid or expired session");
     }
-    const user = this.users.get(uid);
-    if (!user) {
-      throw new ApiError(401, "UNAUTHORIZED", "Account not found");
-    }
-    return user.profile;
+    return uid;
+  }
+
+  async authenticate(accessToken: string): Promise<Profile> {
+    const uid = await this.authenticateUserId(accessToken);
+    return this.users.get(uid)!.profile;
   }
 
   async updateProfile(userId: string, input: UpdateProfileInput): Promise<Profile> {
@@ -372,12 +373,17 @@ export class MemoryStore implements TogetherlyStore {
     return ws;
   }
 
+  async getCurrentWorkspaceId(userId: string): Promise<string | null> {
+    const membership = this.members.find((m) => m.userId === userId);
+    return membership ? membership.workspaceId : null;
+  }
+
   async getCurrentWorkspace(
     userId: string
   ): Promise<{ workspace: Workspace; members: WorkspaceMember[] } | null> {
-    const membership = this.members.find((m) => m.userId === userId);
-    if (!membership) return null;
-    const workspace = this.workspaces.get(membership.workspaceId);
+    const wsId = await this.getCurrentWorkspaceId(userId);
+    if (!wsId) return null;
+    const workspace = this.workspaces.get(wsId);
     if (!workspace) return null;
     return {
       workspace,
@@ -1827,6 +1833,17 @@ export class MemoryStore implements TogetherlyStore {
       msg.deletedAt = now;
       msg.body = null;
       msg.updatedAt = now;
+
+      const attMediaIds: string[] = [];
+      for (let i = this.messageAttachments.length - 1; i >= 0; i--) {
+        if (this.messageAttachments[i]!.messageId === messageId) {
+          attMediaIds.push(this.messageAttachments[i]!.mediaId);
+          this.messageAttachments.splice(i, 1);
+        }
+      }
+      for (const mediaId of Array.from(new Set(attMediaIds))) {
+        this.deleteMediaIfUnreferencedInternal(mediaId);
+      }
     }
     return this.hydrateMessage(msg);
   }
@@ -2360,6 +2377,13 @@ export class MemoryStore implements TogetherlyStore {
       throw new ApiError(404, "MEMORY_NOT_FOUND", "Memory not found");
     }
 
+    const previousCandidateIds = new Set<string>(
+      this.memoryMedia.filter((mm) => mm.memoryId === memoryId).map((mm) => mm.mediaId)
+    );
+    if (rec.coverMediaId) {
+      previousCandidateIds.add(rec.coverMediaId);
+    }
+
     if (input.mediaIds !== undefined) {
       const uniqueIds = Array.from(new Set(input.mediaIds));
       for (const mid of uniqueIds) {
@@ -2367,6 +2391,9 @@ export class MemoryStore implements TogetherlyStore {
         if (!mi || mi.workspaceId !== workspaceId) {
           throw new ApiError(400, "INVALID_MEDIA", "Memory media must belong to the same workspace");
         }
+      }
+      if (input.coverMediaId === undefined && rec.coverMediaId && !uniqueIds.includes(rec.coverMediaId)) {
+        rec.coverMediaId = null;
       }
       for (let i = this.memoryMedia.length - 1; i >= 0; i--) {
         if (this.memoryMedia[i]!.memoryId === memoryId) {
@@ -2397,6 +2424,18 @@ export class MemoryStore implements TogetherlyStore {
     if (input.description !== undefined) rec.description = input.description ?? null;
     if (input.memoryDate !== undefined) rec.memoryDate = input.memoryDate;
     rec.updatedAt = this.nowIso();
+
+    const retainedIds = new Set<string>(
+      this.memoryMedia.filter((mm) => mm.memoryId === memoryId).map((mm) => mm.mediaId)
+    );
+    if (rec.coverMediaId) {
+      retainedIds.add(rec.coverMediaId);
+    }
+    for (const candidateId of previousCandidateIds) {
+      if (!retainedIds.has(candidateId)) {
+        this.deleteMediaIfUnreferencedInternal(candidateId);
+      }
+    }
 
     return this.hydrateMemory(rec);
   }
