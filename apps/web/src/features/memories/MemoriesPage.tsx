@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { Calendar, Film, FileText, Images, Plus, Sparkles } from "lucide-react";
-import type { Memory } from "@togetherly/types";
-import { api } from "../../services/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Calendar, Film, FileText, Images, Plus, Sparkles, Trash2 } from "lucide-react";
+import type { Memory, PaginatedResponse } from "@togetherly/types";
+import { api, ApiClientError } from "../../services/api";
 import { useSignedMediaUrls } from "../../hooks/useSignedMediaUrls";
 import { PageTransition, StaggerContainer, StaggerItem } from "../../components/ui/MotionPrimitives";
 import { Badge, Button, Card, Skeleton } from "../../components/ui/Primitives";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
+import { useToastStore } from "../../components/ui/ToastProvider";
 import { MemoryFormDrawer } from "./MemoryFormDrawer";
 
 function formatMemoryDate(dateStr: string): string {
@@ -29,12 +31,43 @@ function getCoverMedia(memory: Memory) {
 
 export function MemoriesPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const pushToast = useToastStore((s) => s.push);
   const [page, setPage] = useState(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pendingDeleteMemory, setPendingDeleteMemory] = useState<Memory | null>(null);
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["memories", page],
     queryFn: () => api.listMemories(page, 20),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (memoryId: string) => api.deleteMemory(memoryId),
+    onSuccess: (_res, memoryId) => {
+      queryClient.setQueriesData<PaginatedResponse<Memory>>(
+        { queryKey: ["memories"] },
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                data: prev.data.filter((m) => m.id !== memoryId),
+                pagination: {
+                  ...prev.pagination,
+                  total: Math.max(0, prev.pagination.total - 1),
+                },
+              }
+            : prev
+      );
+      queryClient.removeQueries({ queryKey: ["memory", memoryId] });
+      void queryClient.invalidateQueries({ queryKey: ["memories"] });
+      setPendingDeleteMemory(null);
+      pushToast("success", "Memory deleted.");
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiClientError ? err.message : "Failed to delete memory.";
+      pushToast("error", msg);
+    },
   });
 
   const memories = useMemo(() => data?.data ?? [], [data?.data]);
@@ -117,12 +150,29 @@ export function MemoriesPage() {
 
                 return (
                   <StaggerItem key={memory.id}>
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/memories/${memory.id}`)}
-                      className="group block w-full text-left focus:outline-none"
-                    >
-                      <Card className="h-full overflow-hidden p-0 transition duration-200 group-hover:-translate-y-0.5 group-hover:shadow-md">
+                    <div className="group relative h-full">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!deleteMutation.isPending) {
+                            setPendingDeleteMemory(memory);
+                          }
+                        }}
+                        disabled={deleteMutation.isPending}
+                        aria-label={`Delete memory ${memory.title}`}
+                        title="Delete memory"
+                        className="absolute left-2.5 top-2.5 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-white/90 text-ink-muted shadow-sm backdrop-blur-sm transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/memories/${memory.id}`)}
+                        className="block h-full w-full text-left focus:outline-none"
+                      >
+                        <Card className="h-full overflow-hidden p-0 transition duration-200 group-hover:-translate-y-0.5 group-hover:shadow-md">
                         <div className="relative h-44 w-full overflow-hidden bg-ivory">
                           {cover && cover.media.kind === "image" && coverUrl ? (
                             <img
@@ -172,7 +222,8 @@ export function MemoriesPage() {
                           )}
                         </div>
                       </Card>
-                    </button>
+                      </button>
+                    </div>
                   </StaggerItem>
                 );
               })}
@@ -211,6 +262,28 @@ export function MemoriesPage() {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         onSaved={(created) => navigate(`/memories/${created.id}`)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteMemory)}
+        title="Delete memory?"
+        description={
+          pendingDeleteMemory
+            ? `Delete "${pendingDeleteMemory.title}"? Unreferenced media will be queued for cleanup, while media shared elsewhere is preserved.`
+            : ""
+        }
+        confirmLabel="Delete memory"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (pendingDeleteMemory && !deleteMutation.isPending) {
+            deleteMutation.mutate(pendingDeleteMemory.id);
+          }
+        }}
+        onCancel={() => {
+          if (!deleteMutation.isPending) {
+            setPendingDeleteMemory(null);
+          }
+        }}
       />
     </PageTransition>
   );

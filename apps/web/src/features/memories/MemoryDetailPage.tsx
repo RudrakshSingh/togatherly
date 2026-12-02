@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
+import type { Memory, PaginatedResponse } from "@togetherly/types";
 import { api, ApiClientError } from "../../services/api";
 import { useSignedMediaUrls } from "../../hooks/useSignedMediaUrls";
 import { PageTransition } from "../../components/ui/MotionPrimitives";
@@ -71,10 +72,24 @@ export function MemoryDetailPage() {
   }, [viewerTarget, urlMap]);
 
   const handleDelete = async () => {
-    if (!memory) return;
+    if (!memory || deleting) return;
     setDeleting(true);
     try {
       await api.deleteMemory(memory.id);
+      queryClient.setQueriesData<PaginatedResponse<Memory>>(
+        { queryKey: ["memories"] },
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                data: prev.data.filter((m) => m.id !== memory.id),
+                pagination: {
+                  ...prev.pagination,
+                  total: Math.max(0, prev.pagination.total - 1),
+                },
+              }
+            : prev
+      );
       await queryClient.invalidateQueries({ queryKey: ["memories"] });
       queryClient.removeQueries({ queryKey: ["memory", memory.id] });
       pushToast("success", "Memory deleted.");

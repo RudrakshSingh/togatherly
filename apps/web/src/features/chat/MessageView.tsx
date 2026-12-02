@@ -31,6 +31,7 @@ import { useChatRealtimeStatus } from "../../hooks/useChatRealtime";
 import { useSignedMediaUrls } from "../../hooks/useSignedMediaUrls";
 import { useToastStore } from "../../components/ui/ToastProvider";
 import { Avatar, Button, Skeleton, cn } from "../../components/ui/Primitives";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { MediaUploader } from "../../components/media/MediaUploader";
 import { MediaViewer, type ViewerMediaTarget } from "../../components/media/MediaViewer";
 import { getConversationDisplay } from "./ConversationList";
@@ -233,7 +234,7 @@ const MessageBubble = memo(function MessageBubble({
         </div>
 
         {!msg.deletedAt && !isLocalOnly && (
-          <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 mb-1">
+          <div className="opacity-80 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 mb-1">
             <button
               type="button"
               onClick={() => onReply(msg)}
@@ -384,6 +385,7 @@ export function MessageView({
 
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [viewerTarget, setViewerTarget] = useState<ViewerMediaTarget | null>(null);
+  const [pendingDeleteMsgId, setPendingDeleteMsgId] = useState<string | null>(null);
   const [olderMessages, setOlderMessages] = useState<OptimisticChatMessage[]>([]);
   const [olderNextBefore, setOlderNextBefore] = useState<string | null>(null);
   const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
@@ -394,6 +396,7 @@ export function MessageView({
 
   useEffect(() => {
     setReplyTo(null);
+    setPendingDeleteMsgId(null);
     setOlderMessages([]);
     setOlderNextBefore(null);
     setOlderHasMore(null);
@@ -674,8 +677,11 @@ export function MessageView({
               }
             : prev
       );
+      setPendingDeleteMsgId(null);
+      pushToast("success", "Message deleted.");
     },
     onError: (err) => {
+      setPendingDeleteMsgId(null);
       queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
       pushToast("error", err instanceof ApiClientError ? err.message : "Failed to delete message");
     },
@@ -740,9 +746,10 @@ export function MessageView({
 
   const handleDelete = useCallback(
     (messageId: string) => {
-      deleteMutation.mutate(messageId);
+      if (deleteMutation.isPending) return;
+      setPendingDeleteMsgId(messageId);
     },
-    [deleteMutation]
+    [deleteMutation.isPending]
   );
 
   const handleCancelReply = useCallback(() => setReplyTo(null), []);
@@ -927,6 +934,24 @@ export function MessageView({
           void refreshUrls();
         }}
         onClose={() => setViewerTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteMsgId)}
+        title="Delete message?"
+        description="This removes the message and any unreferenced attachments. Shared media referenced elsewhere is preserved."
+        confirmLabel="Delete message"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (pendingDeleteMsgId && !deleteMutation.isPending) {
+            deleteMutation.mutate(pendingDeleteMsgId);
+          }
+        }}
+        onCancel={() => {
+          if (!deleteMutation.isPending) {
+            setPendingDeleteMsgId(null);
+          }
+        }}
       />
     </div>
   );
